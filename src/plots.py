@@ -699,7 +699,7 @@ def make_shap_global_bar_png(
     sorted_feats = [feature_names[i] for i in order]
     sorted_vals = np.asarray(mean_abs_shap[order], dtype=float)
     total_shap = float(sorted_vals.sum()) or 1.0
-    colors_bar = plt.cm.viridis(np.linspace(0.26, 0.88, len(sorted_feats)))
+    colors_bar = matplotlib.colormaps["viridis"](np.linspace(0.26, 0.88, len(sorted_feats)))
 
     fig, ax = plt.subplots(figsize=(8.8, 4.8), facecolor=t["plot_paper"])
     bars = ax.barh(sorted_feats, sorted_vals, color=colors_bar, edgecolor=t["spine"], linewidth=0.7, height=0.62)
@@ -739,14 +739,14 @@ def make_shap_beeswarm_png(
     order = np.argsort(mean_abs)  # bottom -> top (most important on top)
 
     fig, ax = plt.subplots(figsize=(9.4, 5.4), facecolor=t["plot_paper"])
-    cmap = plt.get_cmap("plasma")
+    cmap = matplotlib.colormaps["plasma"]
     rng = np.random.default_rng(42)
 
     ax.axvline(0, color=t["muted"], linewidth=1.1, linestyle="--", zorder=1)
 
     for row_idx, f_idx in enumerate(order):
         sv = np.asarray(shap_values_all[:, f_idx], dtype=float)
-        fv = np.asarray(X_df.iloc[:, f_idx].values, dtype=float)
+        fv = X_df.iloc[:, f_idx].to_numpy(dtype=float)
         # Robust percentile normalization for visual color spread
         lo_p, hi_p = np.percentile(fv, 3), np.percentile(fv, 97)
         if hi_p - lo_p < 1e-12:
@@ -997,7 +997,7 @@ def make_parallel_coordinates_plotly(df: pd.DataFrame, dark: bool) -> go.Figure:
     dims = [
         dict(
             label=c,
-            values=df[c].astype(float),
+            values=df[c].to_numpy(dtype=float),
             range=[float(df[c].min()), float(df[c].max())],
         )
         for c in cols
@@ -1005,7 +1005,7 @@ def make_parallel_coordinates_plotly(df: pd.DataFrame, dark: bool) -> go.Figure:
     fig = go.Figure(
         data=go.Parcoords(
             line=dict(
-                color=df[TARGET_COL].astype(float),
+                color=df[TARGET_COL].to_numpy(dtype=float),
                 colorscale="Viridis",
                 showscale=True,
                 cmin=float(df[TARGET_COL].min()),

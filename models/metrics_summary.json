@@ -290,7 +290,7 @@
     "reg_alpha": 1.1388,
     "reg_lambda": 1.05
   },
-  "shap_expected_value": 47.0781,
+  "shap_expected_value": 47.1357,
   "top4_shap_features": [
     "GT",
     "CA",

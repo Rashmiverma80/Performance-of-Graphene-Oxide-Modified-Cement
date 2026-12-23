@@ -7,13 +7,11 @@ Compressive Strength Prediction & Explainable AI (TreeSHAP, LIME, 1D-PDP/ICE, RE
 from __future__ import annotations
 
 import json
-from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
 import joblib
 import numpy as np
 import pandas as pd
-import shap
 import streamlit as st
 from lime.lime_tabular import LimeTabularExplainer
 
@@ -35,6 +33,12 @@ from src.config import (
     classify_strength,
 )
 from src.interactions import fx_marker, inject_interaction_engine, render_tilt_card_html
+from src.pipeline import (
+    build_shap_explainer,
+    compute_shap_values_matrix,
+    load_and_clean_dataset,
+    train_and_compute_artifacts,
+)
 from src.plots import (
     make_6model_comparison_plotly,
     make_6model_comparison_png,
@@ -71,59 +75,116 @@ st.set_page_config(
 
 
 # ------------------------------------------------------------------------------
-# CACHED LOADERS & EXPLAINERS (LOW-RAM OPTIMIZED)
+# VERSION-PROOF CACHED LOADERS & EXPLAINERS (LOW-RAM & PYTHON 3.14 SAFE)
 # ------------------------------------------------------------------------------
-@st.cache_resource(show_spinner=False)
-def load_all_models() -> Dict[str, Any]:
-    """Load all 6 pre-trained regression models from models/*.joblib."""
-    loaded: Dict[str, Any] = {}
-    for name in MODEL_ORDER:
-        path = MODELS_DIR / MODEL_FILES[name]
-        if not path.exists():
-            raise FileNotFoundError(
-                f"Missing serialized model '{path}'. Run `python train_models.py` first."
-            )
-        loaded[name] = joblib.load(path)
-    return loaded
+def _try_load_bundle_from_disk(df: pd.DataFrame) -> Dict[str, Any] | None:
+    """Attempt to load pre-trained .joblib models, metrics JSON, and XAI cache.
 
+    Returns None on ANY missing file or cross-version pickle/joblib error
+    (TypeError, ValueError, ModuleNotFoundError, AttributeError, EOFError, etc.),
+    including post-unpickle ABI smoke-test failures.
+    """
+    try:
+        if not (METRICS_PATH.exists() and XAI_CACHE_PATH.exists()):
+            return None
 
-@st.cache_data(show_spinner=False)
-def load_metrics_summary() -> Dict[str, Any]:
-    """Load precomputed Train/CV/Test metrics and Table 1 descriptive statistics."""
-    if not METRICS_PATH.exists():
-        raise FileNotFoundError(
-            f"Missing '{METRICS_PATH}'. Run `python train_models.py` first."
-        )
-    with open(METRICS_PATH, "r", encoding="utf-8") as fh:
-        return json.load(fh)
+        loaded_models: Dict[str, Any] = {}
+        smoke_row = df[FEATURE_COLS].iloc[[0]]
+        for name in MODEL_ORDER:
+            path = MODELS_DIR / MODEL_FILES[name]
+            if not path.exists():
+                return None
+            model = joblib.load(path)
+            # Smoke-test inference to catch silent cross-version sklearn/xgboost ABI mismatches
+            pred = np.asarray(model.predict(smoke_row), dtype=float).ravel()
+            if pred.size != 1 or not np.isfinite(pred[0]):
+                return None
+            loaded_models[name] = model
 
+        with open(METRICS_PATH, "r", encoding="utf-8") as fh:
+            loaded_metrics = json.load(fh)
 
-@st.cache_resource(show_spinner=False)
-def load_precomputed_xai() -> Dict[str, Any]:
-    """Load precomputed global SHAP, 1D-PDP/ICE grids, splits, and predictions."""
-    if not XAI_CACHE_PATH.exists():
-        raise FileNotFoundError(
-            f"Missing '{XAI_CACHE_PATH}'. Run `python train_models.py` first."
-        )
-    return joblib.load(XAI_CACHE_PATH)
+        loaded_xai = joblib.load(XAI_CACHE_PATH)
+        required_xai_keys = {
+            "df_clean",
+            "X_train",
+            "X_test",
+            "y_train",
+            "y_test",
+            "preds_train",
+            "preds_test",
+            "expected_value",
+            "shap_values_all",
+            "shap_values_test",
+            "mean_abs_shap",
+            "top4_interactions",
+            "pdp_ice",
+        }
+        if not isinstance(loaded_xai, dict) or not required_xai_keys.issubset(loaded_xai.keys()):
+            return None
+
+        # Verify expected_value & matrices coerce cleanly under current NumPy/Pandas
+        _ = float(np.asarray(loaded_xai["expected_value"], dtype=float).ravel()[0])
+        _ = np.asarray(loaded_xai["shap_values_all"], dtype=float)
+        _ = np.asarray(loaded_xai["shap_values_test"], dtype=float)
+
+        return {
+            "models": loaded_models,
+            "metrics": loaded_metrics,
+            "xai": loaded_xai,
+            "df": df,
+            "source": "disk",
+        }
+    except Exception:
+        return None
 
 
 @st.cache_data(show_spinner=False)
 def load_dataset() -> pd.DataFrame:
     """Load and clean the 200-sample experimental & literature dataset."""
-    df = pd.read_csv(DATA_PATH)
-    df.columns = [str(c).strip() for c in df.columns]
-    df = df.dropna(how="all").dropna(axis=1, how="all")
-    for c in df.columns:
-        df[c] = pd.to_numeric(df[c], errors="coerce")
-    return df.dropna().reset_index(drop=True)[ALL_COLS]
+    return load_and_clean_dataset(DATA_PATH if DATA_PATH.exists() else None)
+
+
+@st.cache_resource(show_spinner="Initializing GO-Concrete ML models & XAI engine...")
+def load_runtime_bundle() -> Dict[str, Any]:
+    """Load models/metrics/XAI from disk, or transparently train once in memory on fallback."""
+    df = load_dataset()
+    disk_bundle = _try_load_bundle_from_disk(df)
+    if disk_bundle is not None:
+        return disk_bundle
+
+    # Cross-version joblib incompatibility (e.g., Python 3.14) or missing artifact:
+    # Train all 6 models + metrics + TreeSHAP + 1D-PDP/ICE once in memory.
+    models, metrics, xai, df_clean = train_and_compute_artifacts(df=df, verbose=False)
+    return {
+        "models": models,
+        "metrics": metrics,
+        "xai": xai,
+        "df": df_clean,
+        "source": "in_memory_fallback",
+    }
+
+
+def load_all_models() -> Dict[str, Any]:
+    """Return all 6 trained regression models (disk-cached or in-memory fallback)."""
+    return load_runtime_bundle()["models"]
+
+
+def load_metrics_summary() -> Dict[str, Any]:
+    """Return Train/CV/Test metrics and Table 1 descriptive statistics."""
+    return load_runtime_bundle()["metrics"]
+
+
+def load_precomputed_xai() -> Dict[str, Any]:
+    """Return global TreeSHAP, 1D-PDP/ICE grids, splits, and predictions."""
+    return load_runtime_bundle()["xai"]
 
 
 @st.cache_resource(show_spinner=False)
-def get_tree_explainer() -> shap.TreeExplainer:
-    """Cache TreeSHAP explainer for live PSO-XGBoost local explanations."""
-    models = load_all_models()
-    return shap.TreeExplainer(models["PSO-XGBoost"])
+def get_tree_explainer() -> Any:
+    """Cache version-safe TreeSHAP explainer for live PSO-XGBoost local explanations."""
+    bundle = load_runtime_bundle()
+    return build_shap_explainer(bundle["models"]["PSO-XGBoost"], bundle["xai"]["X_train"])
 
 
 @st.cache_resource(show_spinner=False)
@@ -131,7 +192,7 @@ def get_lime_explainer() -> LimeTabularExplainer:
     """Cache LIME tabular explainer fitted strictly on X_train."""
     xai = load_precomputed_xai()
     return LimeTabularExplainer(
-        training_data=xai["X_train"].values,
+        training_data=xai["X_train"].to_numpy(dtype=float),
         feature_names=FEATURE_COLS,
         mode="regression",
         random_state=RANDOM_STATE,
@@ -144,11 +205,11 @@ def compute_lime_for_test_specimen(specimen_pos: int) -> List[Tuple[str, float]]
     xai = load_precomputed_xai()
     models = load_all_models()
     lime_exp = get_lime_explainer()
-    row_vals = xai["X_test"].iloc[specimen_pos].values
+    row_vals = xai["X_test"].iloc[specimen_pos].to_numpy(dtype=float)
     pso = models["PSO-XGBoost"]
 
     def _predict_fn(arr: np.ndarray) -> np.ndarray:
-        return pso.predict(pd.DataFrame(arr, columns=FEATURE_COLS))
+        return np.asarray(pso.predict(pd.DataFrame(arr, columns=FEATURE_COLS)), dtype=float)
 
     explanation = lime_exp.explain_instance(
         row_vals, _predict_fn, num_features=len(FEATURE_COLS)
@@ -399,7 +460,7 @@ def filter_dataframe_by_query(df: pd.DataFrame, query: str) -> pd.DataFrame:
 
     # Fallback: substring match across formatted row values or row index
     ql = q.lower()
-    mask = df.astype(str).apply(lambda r: ql in " ".join(r.values).lower(), axis=1)
+    mask = df.astype(str).apply(lambda r: ql in " ".join(r.to_numpy()).lower(), axis=1)
     idx_mask = df.index.astype(str).str.contains(ql, regex=False)
     return df[mask | idx_mask]
 
@@ -531,7 +592,8 @@ def render_tab_live_predictor(
         with st.container(border=True):
             explainer = get_tree_explainer()
             x_cur_df = pd.DataFrame([[input_vals[f] for f in FEATURE_COLS]], columns=FEATURE_COLS)
-            cur_shap = np.asarray(explainer.shap_values(x_cur_df), dtype=float).ravel()
+            _, cur_shap_mat = compute_shap_values_matrix(explainer, x_cur_df)
+            cur_shap = cur_shap_mat.ravel()
             base_val = float(xai["expected_value"])
             pso_pred = preds["PSO-XGBoost"]
             cur_vals_list = [input_vals[f] for f in FEATURE_COLS]
