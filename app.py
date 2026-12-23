@@ -6,12 +6,24 @@ Compressive Strength Prediction & Explainable AI (TreeSHAP, LIME, 1D-PDP/ICE, RE
 
 from __future__ import annotations
 
+import importlib
 import json
 from typing import Any, Dict, List, Tuple
 
 import numpy as np
 import pandas as pd
 import streamlit as st
+
+import src.config as _src_config
+
+# Guard against Streamlit Community Cloud hot-reloads keeping stale submodules in sys.modules
+if not hasattr(_src_config, "XAI_NPZ_PATH"):
+    importlib.reload(_src_config)
+
+import src.pipeline as _src_pipeline
+
+if not hasattr(_src_pipeline, "load_or_fit_models_fast"):
+    importlib.reload(_src_pipeline)
 
 from src.config import (
     DATA_PATH,
