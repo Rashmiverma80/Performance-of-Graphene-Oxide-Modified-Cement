@@ -66,18 +66,18 @@ def _style_ax(ax: plt.Axes, t: Dict[str, str], keep_grid: bool = True) -> None:
         ax.grid(False)
 
 
-def _plotly_layout(fig: go.Figure, t: Dict[str, str], title: str = "", height: int = 380) -> go.Figure:
-    """Apply synchronized dark/light theme styling to any Plotly figure."""
+def _plotly_layout(fig: go.Figure, t: Dict[str, str], title: str = "", height: int = 360) -> go.Figure:
+    """Apply restrained, transparent dark/light theme styling to any Plotly figure."""
     fig.update_layout(
         template=t["plotly_template"],
-        title=dict(text=title, font=dict(size=14, color=t["text_strong"]), x=0.01, xanchor="left")
+        title=dict(text=title, font=dict(size=13, color=t["text_strong"]), x=0.0, xanchor="left")
         if title
         else None,
-        paper_bgcolor=t["plot_paper"],
-        plot_bgcolor=t["plot_bg"],
-        font=dict(family="Inter, Segoe UI, sans-serif", color=t["text"], size=12),
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="rgba(0,0,0,0)",
+        font=dict(family="Inter, -apple-system, Segoe UI, sans-serif", color=t["text"], size=12),
         height=height,
-        margin=dict(l=16, r=18, t=42 if title else 18, b=28),
+        margin=dict(l=12, r=18, t=36 if title else 14, b=26),
         hoverlabel=dict(
             bgcolor=t["card_solid"],
             bordercolor=t["border_strong"],
@@ -101,39 +101,39 @@ def make_6model_comparison_plotly(
     ordered = sorted(preds_dict.items(), key=lambda kv: kv[1])
     names = [k for k, _ in ordered]
     vals = [float(v) for _, v in ordered]
-    colors = [
-        t["accent"] if (k == active_model and dark) else MODEL_COLORS[k]
-        for k in names
-    ]
-    line_widths = [2.6 if k == active_model else 0.8 for k in names]
-    line_colors = [t["text_strong"] if k == active_model else t["border"] for k in names]
+    colors = [t["accent"] if k == active_model else t["bar_muted"] for k in names]
 
     fig = go.Figure(
         go.Bar(
             x=vals,
             y=names,
             orientation="h",
-            marker=dict(color=colors, line=dict(color=line_colors, width=line_widths)),
-            text=[f"<b>{v:.2f} MPa</b>" if k == active_model else f"{v:.2f} MPa" for k, v in ordered],
+            marker=dict(color=colors, line=dict(width=0)),
+            text=[f"<b>{v:.2f}</b>" if k == active_model else f"{v:.2f}" for k, v in ordered],
             textposition="outside",
-            textfont=dict(color=t["text"], size=11),
-            hovertemplate="<b>%{y}</b><br>Predicted CS: %{x:.2f} MPa<extra></extra>",
+            textfont=dict(color=t["text"], size=11, family="JetBrains Mono, monospace"),
+            hovertemplate="%{y}: %{x:.2f} MPa<extra></extra>",
         )
     )
     if show_median_line:
         fig.add_vline(
             x=median_cs,
-            line_width=1.6,
+            line_width=1.3,
             line_dash="dash",
             line_color=t["muted"],
-            annotation_text=f"Dataset Median ({median_cs:.2f} MPa)",
+            annotation_text=f"Median ({median_cs:.2f})",
             annotation_position="top right",
-            annotation_font=dict(color=t["muted"], size=11),
+            annotation_font=dict(color=t["muted"], size=10.5),
         )
     max_x = max(vals + [median_cs]) * 1.18
-    fig.update_xaxes(title_text="Predicted Compressive Strength (MPa)", range=[0, max_x], gridcolor=t["grid"], zerolinecolor=t["spine"])
+    fig.update_xaxes(
+        title_text="Predicted CS (MPa)",
+        range=[0, max_x],
+        gridcolor=t["grid"],
+        zerolinecolor=t["border"],
+    )
     fig.update_yaxes(title_text="", gridcolor="rgba(0,0,0,0)")
-    return _plotly_layout(fig, t, height=340)
+    return _plotly_layout(fig, t, height=320)
 
 
 def make_6model_comparison_png(
@@ -149,19 +149,17 @@ def make_6model_comparison_png(
     vals = [float(v) for _, v in ordered]
 
     fig, ax = plt.subplots(figsize=(8.2, 4.4), facecolor=t["plot_paper"])
-    colors = [t["accent"] if (k == active_model and dark) else MODEL_COLORS[k] for k in names]
-    edges = [t["text_strong"] if k == active_model else t["spine"] for k in names]
-    lws = [2.0 if k == active_model else 0.7 for k in names]
+    colors = [t["accent"] if k == active_model else t["bar_muted"] for k in names]
 
-    bars = ax.barh(names, vals, color=colors, edgecolor=edges, linewidth=lws, height=0.6)
+    bars = ax.barh(names, vals, color=colors, edgecolor="none", height=0.58)
     if show_median_line:
-        ax.axvline(median_cs, linestyle="--", color=t["muted"], linewidth=1.4, label=f"Dataset Median ({median_cs:.2f} MPa)")
+        ax.axvline(median_cs, linestyle="--", color=t["muted"], linewidth=1.3, label=f"Dataset Median ({median_cs:.2f} MPa)")
         ax.legend(loc="lower right", facecolor=t["legend_bg"], edgecolor=t["legend_edge"], labelcolor=t["text"])
     for bar, val, name in zip(bars, vals, names):
         ax.text(
             val + max(vals) * 0.018,
             bar.get_y() + bar.get_height() / 2,
-            f"{val:.2f} MPa" + (" ★" if name == active_model else ""),
+            f"{val:.2f} MPa",
             va="center",
             ha="left",
             fontsize=9.2,
@@ -170,7 +168,7 @@ def make_6model_comparison_png(
         )
     ax.set_xlim(0, max(vals + [median_cs]) * 1.22)
     ax.set_xlabel("Predicted Compressive Strength, CS (MPa)", fontweight="bold")
-    ax.set_title("Live 6-Model Compressive Strength Comparison", fontweight="bold", pad=10)
+    ax.set_title("6-Model Live Compressive Strength Comparison", fontweight="bold", pad=10)
     _style_ax(ax, t)
     fig.tight_layout()
     return fig_to_png_bytes(fig, dpi=300, facecolor=t["plot_paper"])
@@ -284,8 +282,8 @@ def make_whatif_sensitivity_plotly(
     dark: bool,
 ) -> go.Figure:
     t = get_theme_tokens(dark)
-    line_col = t["accent"] if dark else MODEL_COLORS[active_model]
-    fill_rgba = "rgba(45, 212, 191, 0.14)" if dark else "rgba(0, 114, 178, 0.12)"
+    line_col = t["accent"]
+    fill_rgba = "rgba(59, 130, 246, 0.12)" if dark else "rgba(15, 76, 129, 0.10)"
 
     fig = go.Figure()
     fig.add_trace(
@@ -293,11 +291,11 @@ def make_whatif_sensitivity_plotly(
             x=grid_x,
             y=pred_y,
             mode="lines",
-            name=f"{active_model} Response",
-            line=dict(color=line_col, width=3.0),
+            name=f"{active_model}",
+            line=dict(color=line_col, width=2.5),
             fill="tozeroy",
             fillcolor=fill_rgba,
-            hovertemplate=f"{feat_name}: %{{x:.3g}} {feat_unit}<br>Predicted CS: %{{y:.2f}} MPa<extra></extra>",
+            hovertemplate=f"{feat_name}: %{{x:.3g}} {feat_unit}<br>CS: %{{y:.2f}} MPa<extra></extra>",
         )
     )
     fig.add_trace(
@@ -306,11 +304,11 @@ def make_whatif_sensitivity_plotly(
             y=[cur_y],
             mode="markers+text",
             name="Current Mix",
-            marker=dict(size=13, color=t["accent_warm"], symbol="diamond", line=dict(color=t["text_strong"], width=1.8)),
-            text=[f"  Current: {cur_y:.2f} MPa"],
+            marker=dict(size=11, color=t["shap_neg"], symbol="diamond", line=dict(color=t["text_strong"], width=1.5)),
+            text=[f"  {cur_y:.2f} MPa"],
             textposition="top right",
-            textfont=dict(color=t["text_strong"], size=11),
-            hovertemplate=f"<b>Current Mix</b><br>{feat_name} = {cur_x:g} {feat_unit}<br>CS = {cur_y:.2f} MPa<extra></extra>",
+            textfont=dict(color=t["text_strong"], size=11, family="JetBrains Mono, monospace"),
+            hovertemplate=f"Current: {feat_name}={cur_x:g} {feat_unit} → {cur_y:.2f} MPa<extra></extra>",
         )
     )
     y_pad = max(3.0, (float(np.max(pred_y)) - float(np.min(pred_y))) * 0.18)
@@ -321,7 +319,7 @@ def make_whatif_sensitivity_plotly(
         gridcolor=t["grid"],
     )
     fig.update_layout(legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1.0))
-    return _plotly_layout(fig, t, height=340)
+    return _plotly_layout(fig, t, height=320)
 
 
 def make_whatif_sensitivity_png(
@@ -336,11 +334,11 @@ def make_whatif_sensitivity_png(
     dark: bool,
 ) -> bytes:
     t = get_theme_tokens(dark)
-    line_col = t["accent"] if dark else MODEL_COLORS[active_model]
+    line_col = t["accent"]
     fig, ax = plt.subplots(figsize=(8.0, 4.3), facecolor=t["plot_paper"])
     ax.plot(grid_x, pred_y, color=line_col, linewidth=2.4, label=f"{active_model} Response")
-    ax.fill_between(grid_x, pred_y, float(np.min(pred_y)) * 0.92, color=line_col, alpha=0.14)
-    ax.scatter([cur_x], [cur_y], color=t["accent_warm"], s=95, marker="D", edgecolors=t["text_strong"], linewidths=1.2, zorder=6, label=f"Current ({cur_x:g} → {cur_y:.2f} MPa)")
+    ax.fill_between(grid_x, pred_y, float(np.min(pred_y)) * 0.92, color=line_col, alpha=0.12)
+    ax.scatter([cur_x], [cur_y], color=t["shap_neg"], s=95, marker="D", edgecolors=t["text_strong"], linewidths=1.2, zorder=6, label=f"Current ({cur_x:g} → {cur_y:.2f} MPa)")
     ax.set_xlabel(f"{feat_label} ({feat_unit})", fontweight="bold")
     ax.set_ylabel("Predicted CS (MPa)", fontweight="bold")
     ax.set_title(f"1D What-If Sensitivity: {feat_name} ({active_model})", fontweight="bold", pad=10)

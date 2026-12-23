@@ -1,7 +1,10 @@
-"""GO-Concrete CS Predictor & XAI Lab — Main Streamlit Application.
+"""GO-Concrete CS Lab — Publication-Grade Compressive Strength Predictor & XAI Platform.
 
-Publication-grade interactive scientific dashboard for Graphene Oxide-Modified Concrete
-Compressive Strength Prediction & Explainable AI (TreeSHAP, LIME, 1D-PDP/ICE, REC, Taylor).
+Clean, restrained scientific web application backed by zero-pickle portable artifacts:
+- Native XGBoost JSON models (`pso_xgboost.json`, `xgboost.json`)
+- Portable compressed NumPy archive (`precomputed_xai.npz`, `allow_pickle=False`)
+- Precomputed generalization metrics (`metrics_summary.json`)
+- Single-threaded (`n_jobs=1`) lightweight sklearn baselines & lazy TreeSHAP / LIME explainers
 """
 
 from __future__ import annotations
@@ -33,11 +36,10 @@ from src.config import (
     MODEL_DESCRIPTIONS,
     MODEL_ORDER,
     RANDOM_STATE,
-    TABS,
+    TARGET_COL,
     TARGET_META,
     classify_strength,
 )
-from src.interactions import fx_marker, inject_interaction_engine, render_tilt_card_html
 from src.pipeline import (
     build_shap_explainer,
     compute_shap_values_matrix,
@@ -68,13 +70,12 @@ from src.plots import (
     make_whatif_sensitivity_png,
 )
 from src.theme import get_theme_css, render_html
-from src.tutorial import render_interactive_tutorial
 
 # ------------------------------------------------------------------------------
 # PAGE CONFIG
 # ------------------------------------------------------------------------------
 st.set_page_config(
-    page_title="GO-Concrete CS Predictor & XAI Lab",
+    page_title="GO-Concrete CS Lab",
     page_icon="🧪",
     layout="wide",
     initial_sidebar_state="expanded",
@@ -82,11 +83,11 @@ st.set_page_config(
 
 
 # ------------------------------------------------------------------------------
-# ZERO-PICKLE, LOW-CPU CACHED LOADERS & LAZY EXPLAINERS
+# ZERO-PICKLE, SINGLE-THREADED CACHED LOADERS & LAZY EXPLAINERS
 # ------------------------------------------------------------------------------
 @st.cache_data(show_spinner=False)
 def load_dataset() -> pd.DataFrame:
-    """Load and clean the 200-sample experimental & literature dataset."""
+    """Load and clean the 200-sample GO-modified concrete dataset."""
     return load_and_clean_dataset(DATA_PATH if DATA_PATH.exists() else None)
 
 
@@ -96,13 +97,12 @@ def load_metrics_summary() -> Dict[str, Any]:
     if METRICS_PATH.exists():
         with open(METRICS_PATH, "r", encoding="utf-8") as fh:
             return json.load(fh)
-    # Self-healing fallback only if metrics_summary.json was deleted
     return _fallback_full_bundle()["metrics"]
 
 
 @st.cache_resource(show_spinner=False)
 def _fallback_full_bundle() -> Dict[str, Any]:
-    """Ultimate single-threaded fallback only if portable JSON/NPZ artifacts are missing."""
+    """Self-healing single-threaded fallback only if portable JSON/NPZ artifacts are missing."""
     df = load_dataset()
     models, metrics, xai, df_clean = train_and_compute_artifacts(df=df, verbose=False)
     return {"models": models, "metrics": metrics, "xai": xai, "df": df_clean}
@@ -120,17 +120,14 @@ def load_precomputed_xai() -> Dict[str, Any]:
 
 @st.cache_resource(show_spinner=False)
 def load_all_models() -> Dict[str, Any]:
-    """Load XGBoost models from native JSON and fit 4 tiny sklearn models (n_jobs=1).
-
-    Zero joblib.load() / pickle calls. Runs once per server cold start (~120 ms).
-    """
+    """Load XGBoost models from native JSON and fit 4 tiny sklearn baselines (n_jobs=1)."""
     xai = load_precomputed_xai()
     return load_or_fit_models_fast(xai["X_train"], xai["y_train"])
 
 
 @st.cache_resource(show_spinner=False)
 def get_tree_explainer() -> Any:
-    """Lazily initialize & cache TreeSHAP explainer on demand (never during boot)."""
+    """Lazily initialize & cache TreeSHAP explainer on demand."""
     models = load_all_models()
     xai = load_precomputed_xai()
     return build_shap_explainer(models["PSO-XGBoost"], xai["X_train"])
@@ -138,7 +135,7 @@ def get_tree_explainer() -> Any:
 
 @st.cache_resource(show_spinner=False)
 def get_lime_explainer() -> Any:
-    """Lazily import and initialize LIME tabular explainer ONLY when Tab 3 opens."""
+    """Lazily import & initialize LIME tabular explainer ONLY when Specimen Audit opens."""
     from lime.lime_tabular import LimeTabularExplainer
 
     xai = load_precomputed_xai()
@@ -171,7 +168,7 @@ def compute_lime_for_test_specimen(specimen_pos: int) -> List[Tuple[str, float]]
 @st.cache_data(show_spinner=False)
 def cached_parity_png(split_key: str, show_band: bool, dark: bool) -> bytes:
     xai = load_precomputed_xai()
-    if split_key == "Training (n=160)":
+    if split_key == "Training (n = 160)":
         return make_parity_grid_png(
             xai["y_train"], xai["preds_train"], "Training", show_band, dark
         )
@@ -200,7 +197,10 @@ def cached_beeswarm_png(dark: bool) -> bytes:
 def cached_top4_interactions_png(dark: bool) -> bytes:
     xai = load_precomputed_xai()
     return make_shap_top4_interactions_png(
-        xai["shap_values_all"], xai["df_clean"][FEATURE_COLS], xai["top4_interactions"], dark
+        xai["shap_values_all"],
+        xai["df_clean"][FEATURE_COLS],
+        xai["top4_interactions"],
+        dark,
     )
 
 
@@ -223,22 +223,27 @@ def cached_kde_png(dark: bool) -> bytes:
 
 
 # ------------------------------------------------------------------------------
-# SESSION STATE & SYNCED SLIDER CALLBACKS
+# SESSION STATE, PRESETS & SYNCED SLIDER CALLBACKS
 # ------------------------------------------------------------------------------
+PRESET_OPTIONS = [
+    "Dataset Median",
+    "High-Strength Example",
+    "Low-GO Example",
+    "Random Unseen Test Specimen",
+]
+
+
 def init_session_state() -> None:
-    defaults = {
-        "tutorial_done": False,
+    defaults: Dict[str, Any] = {
         "dark_mode": True,
-        "active_tab": "Live Predictor",
         "active_model": "PSO-XGBoost",
-        "show_median_line": True,
+        "mix_preset": "Dataset Median",
         "show_parity_band": True,
-        "parity_split": "Unseen Testing (n=40)",
+        "parity_split": "Unseen Testing (n = 40)",
         "pdp_show_ice": True,
         "whatif_feat": "w/b",
         "batch_results_df": None,
-        "batch_uploader_key": 0,
-        "predict_pulse_count": 0,
+        "preset_rng_seed": 7,
     }
     for k, v in defaults.items():
         if k not in st.session_state:
@@ -257,6 +262,15 @@ def init_session_state() -> None:
             st.session_state[f"num_{f}"] = val
 
 
+def _apply_mix_dict(values: Dict[str, float]) -> None:
+    for f in FEATURE_COLS:
+        lo, hi = float(FEATURE_META[f]["min"]), float(FEATURE_META[f]["max"])
+        v = float(np.clip(float(values[f]), lo, hi))
+        st.session_state["mix_vals"][f] = v
+        st.session_state[f"slider_{f}"] = v
+        st.session_state[f"num_{f}"] = v
+
+
 def _sync_from_slider(feat: str) -> None:
     val = float(st.session_state[f"slider_{feat}"])
     st.session_state[f"num_{feat}"] = val
@@ -269,105 +283,74 @@ def _sync_from_num(feat: str) -> None:
     st.session_state["mix_vals"][feat] = val
 
 
-def _reset_all_sliders() -> None:
-    for f in FEATURE_COLS:
-        med = float(FEATURE_META[f]["default"])
-        st.session_state["mix_vals"][f] = med
-        st.session_state[f"slider_{f}"] = med
-        st.session_state[f"num_{f}"] = med
+def _reset_to_median() -> None:
+    st.session_state["mix_preset"] = "Dataset Median"
+    _apply_mix_dict({f: float(FEATURE_META[f]["default"]) for f in FEATURE_COLS})
 
 
-def _clear_batch_csv() -> None:
-    st.session_state["batch_results_df"] = None
-    st.session_state["batch_uploader_key"] += 1
-
-
-def _sync_tab_from_top() -> None:
-    st.session_state["active_tab"] = st.session_state["top_tab_radio"]
-
-
-def _sync_model_from_top() -> None:
-    st.session_state["active_model"] = st.session_state["top_model_radio"]
-
-
-def _on_predict_analyze_click() -> None:
-    st.session_state["predict_pulse_count"] += 1
-    st.session_state["active_tab"] = "Live Predictor"
-    st.session_state["top_tab_radio"] = "Live Predictor"
-    st.session_state["show_predict_toast"] = True
+def _on_preset_change() -> None:
+    preset = st.session_state["mix_preset"]
+    xai = load_precomputed_xai()
+    if preset == "Dataset Median":
+        _apply_mix_dict({f: float(FEATURE_META[f]["default"]) for f in FEATURE_COLS})
+    elif preset == "High-Strength Example":
+        top_pos = int(np.argmax(xai["y_train"].to_numpy(dtype=float)))
+        row = xai["X_train"].iloc[top_pos]
+        _apply_mix_dict({f: float(row[f]) for f in FEATURE_COLS})
+    elif preset == "Low-GO Example":
+        X_tr = xai["X_train"]
+        low_gc = X_tr.sort_values(by=["GC", "CA"], ascending=[True, False]).iloc[0]
+        _apply_mix_dict({f: float(low_gc[f]) for f in FEATURE_COLS})
+    elif preset == "Random Unseen Test Specimen":
+        st.session_state["preset_rng_seed"] += 1
+        rng = np.random.default_rng(st.session_state["preset_rng_seed"])
+        idx = int(rng.integers(0, len(xai["X_test"])))
+        row = xai["X_test"].iloc[idx]
+        _apply_mix_dict({f: float(row[f]) for f in FEATURE_COLS})
 
 
 # ------------------------------------------------------------------------------
-# HELPER UI COMPONENTS
+# DOMAIN ENVELOPE & DATA HELPERS
 # ------------------------------------------------------------------------------
-def chart_header_with_menu(
-    title: str,
-    subtitle: str,
-    menu_key: str,
-    png_bytes: bytes | None = None,
-    png_filename: str = "figure_300dpi.png",
-    extra_toggle_label: str | None = None,
-    extra_toggle_state_key: str | None = None,
-) -> None:
-    """Render a crisp chart title paired with an Origin-Aware top-right action popover."""
-    c_title, c_menu = st.columns([8.5, 1.5], vertical_alignment="center")
-    with c_title:
-        render_html(
-            f'<div class="go-section-title">{title}</div>'
-            f'<div class="go-section-sub">{subtitle}</div>'
-        )
-    with c_menu:
-        fx_marker("origin-menu")
-        with st.popover("⋮ Actions", width="stretch"):
-            st.caption("Chart Controls & Export")
-            if extra_toggle_label and extra_toggle_state_key:
-                st.toggle(
-                    extra_toggle_label,
-                    key=extra_toggle_state_key,
-                )
-            if png_bytes is not None:
-                fx_marker("btn-progress", id=f"dl_{menu_key}")
-                st.download_button(
-                    label="⬇ Download 300 DPI PNG",
-                    data=png_bytes,
-                    file_name=png_filename,
-                    mime="image/png",
-                    key=f"dl_btn_{menu_key}",
-                    width="stretch",
-                )
-
-
 def predict_all_models(
     models: Dict[str, Any], input_dict: Dict[str, float]
 ) -> Dict[str, float]:
-    """Run real-time inference across all 6 models on the current mix vector."""
+    """Run inference across all 6 models for the current mix vector."""
     row_df = pd.DataFrame([[input_dict[f] for f in FEATURE_COLS]], columns=FEATURE_COLS)
     return {name: float(models[name].predict(row_df)[0]) for name in MODEL_ORDER}
 
 
-def check_mix_domain_status(df: pd.DataFrame, input_dict: Dict[str, float]) -> Tuple[str, str, List[str]]:
-    """Evaluate whether the current mix lies inside the core empirical 5th–95th distribution."""
-    near_edge: List[str] = []
+def evaluate_training_envelope(
+    X_train: pd.DataFrame, input_dict: Dict[str, float]
+) -> Tuple[str, bool, float, List[str]]:
+    """Compute standardized nearest-neighbor distance and min/max boundary status."""
+    X_arr = X_train[FEATURE_COLS].to_numpy(dtype=float)
+    mu = X_arr.mean(axis=0)
+    sd = np.where(X_arr.std(axis=0) > 1e-9, X_arr.std(axis=0), 1.0)
+    z_train = (X_arr - mu) / sd
+    z_cur = (np.array([input_dict[f] for f in FEATURE_COLS], dtype=float) - mu) / sd
+    dists = np.linalg.norm(z_train - z_cur, axis=1)
+    nn_dist = float(np.min(dists))
+
+    out_of_train_range: List[str] = []
     for f in FEATURE_COLS:
-        lo, hi = FEATURE_META[f]["min"], FEATURE_META[f]["max"]
-        span = max(hi - lo, 1e-9)
-        val = input_dict[f]
-        if (val - lo) / span <= 0.02 or (hi - val) / span <= 0.02:
-            near_edge.append(f)
-    if not near_edge:
-        return "In-Distribution (Core Empirical Envelope)", "Optimal Reliability", []
-    if len(near_edge) <= 2:
-        return f"Near Boundary ({', '.join(near_edge)})", "Boundary Caution", near_edge
-    return f"Multi-Boundary Regime ({', '.join(near_edge)})", "Edge Extrapolation Risk", near_edge
+        lo_tr = float(X_train[f].min())
+        hi_tr = float(X_train[f].max())
+        v = input_dict[f]
+        if v < lo_tr - 1e-9 or v > hi_tr + 1e-9:
+            out_of_train_range.append(f)
+
+    if out_of_train_range or nn_dist > 2.2:
+        return "Extrapolating", False, nn_dist, out_of_train_range
+    return "Inside Envelope", True, nn_dist, out_of_train_range
 
 
 def filter_dataframe_by_query(df: pd.DataFrame, query: str) -> pd.DataFrame:
-    """Smart search filter supporting numeric comparisons (e.g. 'CS>60', 'CA=28') or substring."""
+    """Filter dataset by numeric comparison (e.g., CS > 70, CA = 28) or substring."""
     q = (query or "").strip()
     if not q:
         return df
 
-    # Check column comparison syntax like "CS > 60", "w/b <= 0.35", "CA=28"
     for op in [">=", "<=", "!=", "=", ">", "<"]:
         if op in q:
             parts = q.split(op, 1)
@@ -395,7 +378,6 @@ def filter_dataframe_by_query(df: pd.DataFrame, query: str) -> pd.DataFrame:
                 except ValueError:
                     pass
 
-    # Fallback: substring match across formatted row values or row index
     ql = q.lower()
     mask = df.astype(str).apply(lambda r: ql in " ".join(r.to_numpy()).lower(), axis=1)
     idx_mask = df.index.astype(str).str.contains(ql, regex=False)
@@ -403,9 +385,43 @@ def filter_dataframe_by_query(df: pd.DataFrame, query: str) -> pd.DataFrame:
 
 
 # ------------------------------------------------------------------------------
-# TAB RENDERERS
+# METHODOLOGY & GUIDE DIALOG (WITH POPOVER FALLBACK)
 # ------------------------------------------------------------------------------
-def render_tab_live_predictor(
+def _render_guide_body(metrics: Dict[str, Any]) -> None:
+    best = metrics["models_ranked"][0]
+    ds = metrics["dataset"]
+    st.markdown(
+        f"""
+**Dataset & Protocol**
+- **{ds['n_samples']} samples** (172 literature + 28 experimental) across 7 mix parameters (`SC`, `GD`, `GT`, `GC`, `w/b`, `US`, `CA`) predicting compressive strength (`CS`, MPa).
+- Strict **leakage-free 80/20 split** ({ds['n_train']} training / {ds['n_test']} unseen holdout test, `random_state=42`).
+- **5-fold cross-validation** evaluated strictly on the {ds['n_train']} training samples; scaling pipelines fit inside each fold.
+
+**Lead Model — {best['Model']}**
+- Unseen Test $R^2$ = `{best['Test_R2']:.4f}` · Test RMSE = `{best['Test_RMSE']:.4f} MPa` · Test MAE = `{best['Test_MAE']:.4f} MPa`
+- 5-Fold CV $R^2$ = `{best['CV_R2_Mean']:.4f} ± {best['CV_R2_Std']:.4f}` · Fit Diagnosis: **{best['Fit_Diagnosis']}**
+
+**How to Use This Platform**
+1. **Sidebar**: Select a preset or tune the 7 mix parameters within exact experimental bounds.
+2. **Predict**: Inspect predicted CS, compare all 6 models, review live TreeSHAP attributions, run 1D sensitivity curves, or score batch CSV files.
+3. **Benchmarks**: Audit generalization metrics, parity plots (±20% band), REC curves, and 2-panel Taylor diagrams.
+4. **Explainability**: Explore global TreeSHAP rankings, Top-4 interactions, 1D-PDP/ICE grids, and per-specimen SHAP + LIME audits on the 40 unseen test specimens.
+5. **Dataset**: Filter raw records, export Table 1 descriptive statistics, inspect Pearson correlations, and brush parallel coordinates.
+"""
+    )
+
+
+if hasattr(st, "dialog"):
+
+    @st.dialog("Methodology & Guide", width="large")
+    def _open_guide_dialog(metrics: Dict[str, Any]) -> None:
+        _render_guide_body(metrics)
+
+
+# ------------------------------------------------------------------------------
+# TAB 1 — PREDICT
+# ------------------------------------------------------------------------------
+def render_tab_predict(
     models: Dict[str, Any],
     metrics: Dict[str, Any],
     xai: Dict[str, Any],
@@ -413,173 +429,154 @@ def render_tab_live_predictor(
     dark: bool,
 ) -> None:
     input_vals = st.session_state["mix_vals"]
-    active_model = st.session_state["active_model"]
     preds = predict_all_models(models, input_vals)
-    active_cs = preds[active_model]
     median_cs = float(TARGET_META["median"])
+
+    # TOP ROW: 3 EQUAL-HEIGHT NATIVE BORDERED KPI CARDS
+    c1, c2, c3 = st.columns(3, gap="medium")
+
+    with c2:
+        with st.container(border=True, height=230):
+            render_html('<div class="go-card-label">Model Accuracy</div>')
+            active_model = st.selectbox(
+                "Prediction Model",
+                options=MODEL_ORDER,
+                key="active_model",
+                label_visibility="collapsed",
+            )
+            m = metrics["models_by_name"][active_model]
+            render_html(
+                f"""
+                <div class="go-kv-row"><span class="go-kv-k">Test R²</span><span class="go-kv-v">{m['Test_R2']:.4f}</span></div>
+                <div class="go-kv-row"><span class="go-kv-k">Test RMSE / MAE</span><span class="go-kv-v">{m['Test_RMSE']:.2f} / {m['Test_MAE']:.2f} MPa</span></div>
+                <div class="go-kv-row"><span class="go-kv-k">5-Fold CV R²</span><span class="go-kv-v">{m['CV_R2_Mean']:.4f} ± {m['CV_R2_Std']:.4f}</span></div>
+                """
+            )
+
+    active_cs = preds[active_model]
     delta_med = active_cs - median_cs
-    delta_sign = "+" if delta_med >= 0 else ""
+    delta_cls = "go-delta-pos" if delta_med >= 0 else "go-delta-neg"
     strength_cls, _ = classify_strength(active_cs)
-    m_stats = metrics["models_by_name"][active_model]
-    domain_msg, domain_badge, _ = check_mix_domain_status(df, input_vals)
 
-    # TOP ROW: 3 VELOCITY-TILT KPI CARDS
-    k1, k2, k3 = st.columns([1.25, 1.05, 1.0], gap="medium")
-    with k1:
-        render_tilt_card_html(
-            eyebrow=f"Predicted Compressive Strength · {active_model}",
-            badge_text=strength_cls,
-            body_html=f"""
-                <div class="go-kpi-hero-val">{active_cs:.2f} <span class="go-kpi-unit">MPa</span></div>
-                <div class="go-kpi-sub">
-                    <strong>{delta_sign}{delta_med:.2f} MPa</strong> vs. dataset median ({median_cs:.2f} MPa)
-                    &nbsp;·&nbsp; PSO-XGBoost ref: <strong>{preds['PSO-XGBoost']:.2f} MPa</strong>
+    with c1:
+        with st.container(border=True, height=230):
+            render_html(
+                f"""
+                <div class="go-card-label">Predicted Compressive Strength</div>
+                <div class="go-hero-number">{active_cs:.2f} <span class="go-hero-unit">MPa</span></div>
+                <div class="{delta_cls}">{delta_med:+.2f} MPa vs. median ({median_cs:.2f} MPa)</div>
+                <div style="margin-top:12px;">
+                    <div class="go-kv-row"><span class="go-kv-k">Active Model</span><span class="go-kv-v">{active_model}</span></div>
+                    <div class="go-kv-row"><span class="go-kv-k">Strength Class</span><span class="go-kv-v" style="font-size:0.75rem;">{strength_cls}</span></div>
                 </div>
-            """,
-        )
+                """
+            )
 
-    with k2:
-        diag = m_stats["Fit_Diagnosis"]
-        render_tilt_card_html(
-            eyebrow=f"Generalization Metrics · {active_model}",
-            badge_text=diag,
-            body_html=f"""
-                <div class="go-kpi-grid">
-                    <div>
-                        <div class="go-kpi-mini-label">Unseen Test R²</div>
-                        <div class="go-kpi-mini-val">{m_stats['Test_R2']:.4f}</div>
-                    </div>
-                    <div>
-                        <div class="go-kpi-mini-label">Test RMSE / MAE</div>
-                        <div class="go-kpi-mini-val">{m_stats['Test_RMSE']:.2f} / {m_stats['Test_MAE']:.2f}</div>
-                    </div>
-                    <div>
-                        <div class="go-kpi-mini-label">5-Fold CV R²</div>
-                        <div class="go-kpi-mini-val">{m_stats['CV_R2_Mean']:.4f} ± {m_stats['CV_R2_Std']:.4f}</div>
-                    </div>
-                    <div>
-                        <div class="go-kpi-mini-label">Train–Test R² Gap</div>
-                        <div class="go-kpi-mini-val">{m_stats['R2_Gap']:.4f}</div>
-                    </div>
-                </div>
-            """,
-        )
+    env_label, env_ok, nn_dist, out_cols = evaluate_training_envelope(
+        xai["X_train"], input_vals
+    )
+    tag_cls = "go-status-ok" if env_ok else "go-status-warn"
+    env_note = (
+        f"Nearest train dist: {nn_dist:.2f} σ"
+        if not out_cols
+        else f"Outside train range: {', '.join(out_cols)}"
+    )
 
-    with k3:
-        render_tilt_card_html(
-            eyebrow="Current Mix Profile & Envelope",
-            badge_text=domain_badge,
-            body_html=f"""
-                <div class="go-kpi-grid">
-                    <div>
-                        <div class="go-kpi-mini-label">w/b &amp; SC</div>
-                        <div class="go-kpi-mini-val">{input_vals['w/b']:.2f} / {input_vals['SC']:.2f}</div>
-                    </div>
-                    <div>
-                        <div class="go-kpi-mini-label">GO Content (GC)</div>
-                        <div class="go-kpi-mini-val">{input_vals['GC']:.3f} wt.%</div>
-                    </div>
-                    <div>
-                        <div class="go-kpi-mini-label">Curing Age (CA)</div>
-                        <div class="go-kpi-mini-val">{input_vals['CA']:.0f} days</div>
-                    </div>
-                    <div>
-                        <div class="go-kpi-mini-label">GD / GT / US</div>
-                        <div class="go-kpi-mini-val" style="font-size:0.88rem;">{input_vals['GD']:.2g}µm · {input_vals['GT']:.2g}nm · {input_vals['US']:.2g}h</div>
-                    </div>
-                </div>
-                <div class="go-kpi-sub" style="margin-top:6px;">{domain_msg}</div>
-            """,
-        )
-
-    render_html("<div style='height:14px;'></div>")
+    with c3:
+        with st.container(border=True, height=230):
+            render_html(
+                f"""
+                <div class="go-card-label">Training Envelope Check</div>
+                <span class="go-status-tag {tag_cls}">{env_label}</span>
+                <div class="go-kv-row"><span class="go-kv-k">Proximity</span><span class="go-kv-v" style="font-size:0.76rem;">{env_note}</span></div>
+                <div class="go-kv-row"><span class="go-kv-k">w/b · GC</span><span class="go-kv-v">{input_vals['w/b']:.2f} · {input_vals['GC']:.3f} wt.%</span></div>
+                <div class="go-kv-row"><span class="go-kv-k">CA · SC</span><span class="go-kv-v">{input_vals['CA']:.0f} d · {input_vals['SC']:.2f}</span></div>
+                """
+            )
 
     # MIDDLE ROW: 6-MODEL COMPARISON + LIVE TREESHAP WATERFALL
-    col_m1, col_m2 = st.columns(2, gap="medium")
+    m_left, m_right = st.columns(2, gap="medium")
 
-    with col_m1:
+    with m_left:
         with st.container(border=True):
-            png_6m = make_6model_comparison_png(
-                preds,
-                active_model,
-                median_cs,
-                dark,
-                show_median_line=st.session_state["show_median_line"],
-            )
-            chart_header_with_menu(
-                title="6-Model Live Prediction Comparison",
-                subtitle="Simultaneous inference across all 6 trained pipelines for your current mix",
-                menu_key="live_6model",
-                png_bytes=png_6m,
-                png_filename="GO_Concrete_6Model_Live_Comparison_300dpi.png",
-                extra_toggle_label="Show Dataset Median Line (47.20 MPa)",
-                extra_toggle_state_key="show_median_line",
-            )
-            fig_6m = make_6model_comparison_plotly(
-                preds,
-                active_model,
-                median_cs,
-                dark,
-                show_median_line=st.session_state["show_median_line"],
-            )
-            fx_marker("skeleton-handoff")
+            h1, h2 = st.columns([7.5, 2.5], vertical_alignment="center")
+            with h1:
+                render_html(
+                    '<div class="go-panel-title">6-Model Live Comparison</div>'
+                    '<div class="go-panel-sub">Active model accented against remaining benchmarks</div>'
+                )
+            with h2:
+                png_6m = make_6model_comparison_png(preds, active_model, median_cs, dark)
+                st.download_button(
+                    "PNG",
+                    data=png_6m,
+                    file_name="GO_Concrete_6Model_Comparison_300dpi.png",
+                    mime="image/png",
+                    key="dl_6model_png",
+                    width="stretch",
+                )
+            fig_6m = make_6model_comparison_plotly(preds, active_model, median_cs, dark)
             st.plotly_chart(fig_6m, width="stretch", theme=None)
 
-    with col_m2:
+    with m_right:
         with st.container(border=True):
             explainer = get_tree_explainer()
-            x_cur_df = pd.DataFrame([[input_vals[f] for f in FEATURE_COLS]], columns=FEATURE_COLS)
+            x_cur_df = pd.DataFrame(
+                [[input_vals[f] for f in FEATURE_COLS]], columns=FEATURE_COLS
+            )
             _, cur_shap_mat = compute_shap_values_matrix(explainer, x_cur_df)
             cur_shap = cur_shap_mat.ravel()
             base_val = float(xai["expected_value"])
             pso_pred = preds["PSO-XGBoost"]
             cur_vals_list = [input_vals[f] for f in FEATURE_COLS]
 
-            png_wf = make_live_shap_waterfall_png(
-                cur_shap, FEATURE_COLS, cur_vals_list, base_val, pso_pred, dark
-            )
-            chart_header_with_menu(
-                title="Live TreeSHAP Local Waterfall (PSO-XGBoost)",
-                subtitle=f"Additive feature attribution from base E[f(X)] = {base_val:.2f} MPa → {pso_pred:.2f} MPa",
-                menu_key="live_shap_wf",
-                png_bytes=png_wf,
-                png_filename="GO_Concrete_Live_TreeSHAP_Waterfall_300dpi.png",
-            )
+            h1, h2 = st.columns([7.5, 2.5], vertical_alignment="center")
+            with h1:
+                render_html(
+                    '<div class="go-panel-title">Local Feature Contribution (SHAP)</div>'
+                    f'<div class="go-panel-sub">PSO-XGBoost: E[f(X)] = {base_val:.2f} MPa → {pso_pred:.2f} MPa</div>'
+                )
+            with h2:
+                png_wf = make_live_shap_waterfall_png(
+                    cur_shap, FEATURE_COLS, cur_vals_list, base_val, pso_pred, dark
+                )
+                st.download_button(
+                    "PNG",
+                    data=png_wf,
+                    file_name="GO_Concrete_Local_SHAP_Waterfall_300dpi.png",
+                    mime="image/png",
+                    key="dl_local_shap_png",
+                    width="stretch",
+                )
             fig_wf = make_live_shap_waterfall_plotly(
                 cur_shap, FEATURE_COLS, cur_vals_list, base_val, pso_pred, dark
             )
-            fx_marker("skeleton-handoff")
             st.plotly_chart(fig_wf, width="stretch", theme=None)
 
-    # BOTTOM ROW: 1D WHAT-IF SENSITIVITY + BATCH CSV PREDICTION ENGINE
-    col_b1, col_b2 = st.columns(2, gap="medium")
-
-    with col_b1:
-        with st.container(border=True):
-            c_hdr, c_sel = st.columns([5.5, 4.5], vertical_alignment="center")
-            with c_hdr:
-                render_html(
-                    '<div class="go-section-title">1D What-If Sensitivity Curve</div>'
-                    '<div class="go-section-sub">Sweep one parameter Min→Max while holding the other 6 fixed</div>'
-                )
-            with c_sel:
-                feat_choice = st.selectbox(
-                    "Sweep Parameter",
-                    options=FEATURE_COLS,
-                    format_func=lambda f: FEATURE_META[f]["label"],
-                    key="whatif_feat",
-                    label_visibility="collapsed",
-                )
-
-            f_meta = FEATURE_META[feat_choice]
-            grid_x = np.linspace(f_meta["min"], f_meta["max"], 70)
-            sweep_rows = pd.DataFrame(
-                [[input_vals[f] for f in FEATURE_COLS]] * len(grid_x),
-                columns=FEATURE_COLS,
+    # BOTTOM SECTION: 2 CLEAN EXPANDABLE PANELS (KEEPING TOP VIEWPORT UNCLUTTERED)
+    with st.expander("What-If Sensitivity Curve (1D Parameter Sweep)", expanded=False):
+        s_col1, s_col2 = st.columns([4.5, 5.5], vertical_alignment="center")
+        with s_col1:
+            feat_choice = st.selectbox(
+                "Parameter to Sweep",
+                options=FEATURE_COLS,
+                format_func=lambda f: FEATURE_META[f]["label"],
+                key="whatif_feat",
             )
-            sweep_rows[feat_choice] = grid_x
-            pred_y = np.asarray(models[active_model].predict(sweep_rows), dtype=float)
+        f_meta = FEATURE_META[feat_choice]
+        grid_x = np.linspace(f_meta["min"], f_meta["max"], 70)
+        sweep_rows = pd.DataFrame(
+            [[input_vals[f] for f in FEATURE_COLS]] * len(grid_x),
+            columns=FEATURE_COLS,
+        )
+        sweep_rows[feat_choice] = grid_x
+        pred_y = np.asarray(models[active_model].predict(sweep_rows), dtype=float)
 
+        with s_col2:
+            st.caption(
+                f"Model: **{active_model}** · Sweep `{f_meta['min']:g}` – `{f_meta['max']:g} {f_meta['unit']}` · "
+                f"Predicted CS span: `{float(pred_y.min()):.2f}` – `{float(pred_y.max()):.2f} MPa`"
+            )
             png_wi = make_whatif_sensitivity_png(
                 feat_choice,
                 f_meta["name"],
@@ -591,548 +588,558 @@ def render_tab_live_predictor(
                 active_model,
                 dark,
             )
-            c_meta_info, c_pop = st.columns([8.2, 1.8], vertical_alignment="center")
-            with c_meta_info:
-                st.caption(
-                    f"Active model: **{active_model}** · Range: `{f_meta['min']}` – `{f_meta['max']} {f_meta['unit']}` · "
-                    f"Span ΔCS: `{float(pred_y.max() - pred_y.min()):.2f} MPa`"
-                )
-            with c_pop:
-                fx_marker("origin-menu")
-                with st.popover("⋮ PNG", width="stretch"):
-                    fx_marker("btn-progress", id="dl_whatif")
-                    st.download_button(
-                        "⬇ 300 DPI PNG",
-                        data=png_wi,
-                        file_name=f"GO_Concrete_WhatIf_{feat_choice.replace('/', '_')}_300dpi.png",
-                        mime="image/png",
-                        key="dl_whatif_btn",
-                        width="stretch",
-                    )
-
-            fig_wi = make_whatif_sensitivity_plotly(
-                feat_choice,
-                f_meta["name"],
-                f_meta["unit"],
-                grid_x,
-                pred_y,
-                input_vals[feat_choice],
-                active_cs,
-                active_model,
-                dark,
+            st.download_button(
+                "Download 300 DPI PNG",
+                data=png_wi,
+                file_name=f"GO_Concrete_WhatIf_{feat_choice.replace('/', '_')}_300dpi.png",
+                mime="image/png",
+                key="dl_whatif_png",
             )
-            fx_marker("skeleton-handoff")
-            st.plotly_chart(fig_wi, width="stretch", theme=None)
+        fig_wi = make_whatif_sensitivity_plotly(
+            feat_choice,
+            f_meta["name"],
+            f_meta["unit"],
+            grid_x,
+            pred_y,
+            input_vals[feat_choice],
+            active_cs,
+            active_model,
+            dark,
+        )
+        st.plotly_chart(fig_wi, width="stretch", theme=None)
 
-    with col_b2:
-        with st.container(border=True):
-            render_html(
-                '<div class="go-section-title">Batch CSV Prediction Engine</div>'
-                '<div class="go-section-sub">Upload multiple concrete mixes (SC, GD, GT, GC, w/b, US, CA) for instant 6-model scoring</div>'
+    with st.expander("Batch CSV Prediction", expanded=False):
+        st.caption(
+            "Upload a CSV containing columns `SC, GD, GT, GC, w/b, US, CA` to score multiple mixes across all 6 models."
+        )
+        b_col1, b_col2 = st.columns([3.5, 6.5], vertical_alignment="center")
+        with b_col1:
+            sample_csv = df[FEATURE_COLS].head(5).to_csv(index=False).encode("utf-8")
+            st.download_button(
+                "Download Sample Template CSV",
+                data=sample_csv,
+                file_name="GO_Concrete_Batch_Template.csv",
+                mime="text/csv",
+                key="dl_batch_template",
+                width="stretch",
             )
-            sample_template = df[FEATURE_COLS].head(5).to_csv(index=False).encode("utf-8")
-            t_col1, t_col2 = st.columns([5, 5])
-            with t_col1:
-                fx_marker("btn-progress", id="dl_template_csv")
-                st.download_button(
-                    "📄 Download Sample Template CSV",
-                    data=sample_template,
-                    file_name="GO_Concrete_Batch_Template.csv",
-                    mime="text/csv",
-                    key="dl_sample_template",
-                    width="stretch",
-                )
-            with t_col2:
-                fx_marker("hold-confirm")
-                st.button(
-                    "⏱ Hold to Clear Batch CSV",
-                    key="btn_hold_clear_batch",
-                    on_click=_clear_batch_csv,
-                    width="stretch",
-                    help="Press and hold for 0.8 seconds to clear uploaded CSV & predictions.",
-                )
-
+        with b_col2:
             uploaded = st.file_uploader(
                 "Upload Mix Design CSV",
                 type=["csv"],
-                key=f"batch_csv_uploader_{st.session_state['batch_uploader_key']}",
+                key="batch_csv_uploader",
                 label_visibility="collapsed",
             )
 
-            fx_marker("btn-progress", id="run_batch_predict")
-            run_batch = st.button(
-                f"🚀 Run Batch CSV Prediction ({active_model} + All 6 Models)",
-                type="primary",
-                key="btn_run_batch_csv",
-                width="stretch",
-                disabled=(uploaded is None),
+        if st.button(
+            f"Run Batch Prediction ({active_model} + All 6 Models)",
+            type="primary",
+            key="btn_run_batch",
+            disabled=(uploaded is None),
+        ):
+            try:
+                raw_batch = pd.read_csv(uploaded)
+                raw_batch.columns = [str(c).strip() for c in raw_batch.columns]
+                missing = [c for c in FEATURE_COLS if c not in raw_batch.columns]
+                if missing:
+                    st.error(f"Missing required columns: {missing}")
+                else:
+                    clean_batch = raw_batch[FEATURE_COLS].apply(
+                        pd.to_numeric, errors="coerce"
+                    )
+                    n_dropped = int(clean_batch.isna().any(axis=1).sum())
+                    clean_batch = clean_batch.dropna().reset_index(drop=True)
+                    if clean_batch.empty:
+                        st.error("No valid numeric rows remained after cleaning.")
+                    else:
+                        out_df = clean_batch.copy()
+                        out_df[f"Pred_{active_model}_MPa"] = np.round(
+                            models[active_model].predict(clean_batch), 3
+                        )
+                        for m_name in MODEL_ORDER:
+                            col_k = f"Pred_{m_name}_MPa"
+                            if col_k not in out_df.columns:
+                                out_df[col_k] = np.round(
+                                    models[m_name].predict(clean_batch), 3
+                                )
+                        st.session_state["batch_results_df"] = out_df
+                        if n_dropped > 0:
+                            st.warning(
+                                f"Scored {len(out_df)} rows ({n_dropped} invalid rows skipped)."
+                            )
+            except Exception as exc:
+                st.error(f"Could not parse CSV: {exc}")
+
+        if st.session_state["batch_results_df"] is not None:
+            res_df: pd.DataFrame = st.session_state["batch_results_df"]
+            st.dataframe(res_df, width="stretch", height=220)
+            st.download_button(
+                "Download Predicted CSV",
+                data=res_df.to_csv(index=False).encode("utf-8"),
+                file_name="GO_Concrete_Batch_Predictions.csv",
+                mime="text/csv",
+                key="dl_batch_results",
             )
 
-            if run_batch and uploaded is not None:
-                try:
-                    raw_batch = pd.read_csv(uploaded)
-                    raw_batch.columns = [str(c).strip() for c in raw_batch.columns]
-                    missing = [c for c in FEATURE_COLS if c not in raw_batch.columns]
-                    if missing:
-                        st.error(f"Uploaded CSV is missing required columns: {missing}")
-                    else:
-                        clean_batch = raw_batch[FEATURE_COLS].apply(pd.to_numeric, errors="coerce")
-                        n_dropped = int(clean_batch.isna().any(axis=1).sum())
-                        clean_batch = clean_batch.dropna().reset_index(drop=True)
-                        if clean_batch.empty:
-                            st.error("No valid numeric rows remained after cleaning.")
-                        else:
-                            out_df = clean_batch.copy()
-                            out_df[f"Pred_CS_{active_model}_MPa"] = np.round(
-                                models[active_model].predict(clean_batch), 3
-                            )
-                            for m_name in MODEL_ORDER:
-                                col_k = f"Pred_{m_name}_MPa"
-                                if col_k != f"Pred_CS_{active_model}_MPa":
-                                    out_df[col_k] = np.round(
-                                        models[m_name].predict(clean_batch), 3
-                                    )
-                            st.session_state["batch_results_df"] = out_df
-                            if n_dropped > 0:
-                                st.warning(f"Predicted {len(out_df)} rows ({n_dropped} invalid rows skipped).")
-                            else:
-                                st.success(f"Predicted {len(out_df)} mix designs across all 6 models.")
-                except Exception as exc:
-                    st.error(f"Could not parse uploaded CSV: {exc}")
 
-            if st.session_state["batch_results_df"] is not None:
-                res_df: pd.DataFrame = st.session_state["batch_results_df"]
-                st.dataframe(res_df.head(8), width="stretch", height=180)
-                fx_marker("btn-progress", id="dl_batch_results")
-                st.download_button(
-                    "⬇ Download Predicted Batch CSV",
-                    data=res_df.to_csv(index=False).encode("utf-8"),
-                    file_name="GO_Concrete_Batch_Predictions.csv",
-                    mime="text/csv",
-                    key="dl_batch_res_btn",
-                    width="stretch",
-                )
-            else:
-                st.info(
-                    "Upload a CSV (or download the 5-row sample template above) to run batch compressive strength predictions."
-                )
-
-
-def render_tab_benchmarking(
+# ------------------------------------------------------------------------------
+# TAB 2 — BENCHMARKS
+# ------------------------------------------------------------------------------
+def render_tab_benchmarks(
     metrics: Dict[str, Any],
     xai: Dict[str, Any],
     dark: bool,
 ) -> None:
-    best = metrics["models_ranked"][0]
-    runner = metrics["models_ranked"][1]
+    diag_df = pd.DataFrame(metrics["models_ranked"])
 
-    # Top Benchmarking Velocity-Tilt KPI Row
-    b1, b2, b3, b4 = st.columns(4, gap="medium")
-    with b1:
-        render_tilt_card_html(
-            eyebrow="Top Generalizing Model",
-            badge_text=best["Fit_Diagnosis"],
-            body_html=f"""
-                <div class="go-kpi-hero-val" style="font-size:1.75rem;">{best['Model']}</div>
-                <div class="go-kpi-sub">Unseen Test R² = <strong>{best['Test_R2']:.4f}</strong> (vs. {runner['Model']} {runner['Test_R2']:.4f})</div>
-            """,
-        )
-    with b2:
-        render_tilt_card_html(
-            eyebrow="Unseen Test Error (PSO-XGBoost)",
-            badge_text="n = 40 Holdout",
-            body_html=f"""
-                <div class="go-kpi-hero-val" style="font-size:1.95rem;">{best['Test_RMSE']:.2f} <span class="go-kpi-unit">MPa</span></div>
-                <div class="go-kpi-sub">Test RMSE · Test MAE = <strong>{best['Test_MAE']:.2f} MPa</strong></div>
-            """,
-        )
-    with b3:
-        render_tilt_card_html(
-            eyebrow="5-Fold CV Stability (Train Only)",
-            badge_text="Leakage-Free",
-            body_html=f"""
-                <div class="go-kpi-hero-val" style="font-size:1.85rem;">{best['CV_R2_Mean']:.4f}</div>
-                <div class="go-kpi-sub">± {best['CV_R2_Std']:.4f} SD · CV RMSE = <strong>{best['CV_RMSE_Mean']:.2f} MPa</strong></div>
-            """,
-        )
-    with b4:
-        render_tilt_card_html(
-            eyebrow="Overfitting Guard (Train − Test)",
-            badge_text="ΔR² ≤ 0.06",
-            body_html=f"""
-                <div class="go-kpi-hero-val" style="font-size:1.95rem;">{best['R2_Gap']:.4f}</div>
-                <div class="go-kpi-sub">Train R² = {best['Train_R2']:.4f} · Test R² = {best['Test_R2']:.4f}</div>
-            """,
-        )
-
-    render_html("<div style='height:14px;'></div>")
-
-    # Full Generalization & Overfitting Diagnostics Table
     with st.container(border=True):
-        c_t1, c_t2 = st.columns([7.5, 2.5], vertical_alignment="center")
-        with c_t1:
+        c_h1, c_h2 = st.columns([7.5, 2.5], vertical_alignment="center")
+        with c_h1:
             render_html(
-                '<div class="go-section-title">Generalization & Overfitting Diagnostics Table (Sorted by Unseen Test R²)</div>'
-                '<div class="go-section-sub">Strict 80/20 leakage-free split (160 train / 40 unseen test); 5-fold CV evaluated on training data only</div>'
+                '<div class="go-panel-title">Generalization & Overfitting Diagnostics</div>'
+                '<div class="go-panel-sub">Sorted by Unseen Test R² (80/20 leakage-free split; 5-fold CV on training set only)</div>'
             )
-        diag_df = pd.DataFrame(metrics["models_ranked"])
-        diag_display = pd.DataFrame(
-            {
-                "Model": diag_df["Model"],
-                "Train R²": diag_df["Train_R2"].map(lambda v: f"{v:.4f}"),
-                "5-Fold CV R² (Mean ± SD)": [
-                    f"{m:.4f} ± {s:.4f}" for m, s in zip(diag_df["CV_R2_Mean"], diag_df["CV_R2_Std"])
-                ],
-                "CV RMSE (MPa)": diag_df["CV_RMSE_Mean"].map(lambda v: f"{v:.4f}"),
-                "Test R²": diag_df["Test_R2"].map(lambda v: f"{v:.4f}"),
-                "Test RMSE (MPa)": diag_df["Test_RMSE"].map(lambda v: f"{v:.4f}"),
-                "Test MAE (MPa)": diag_df["Test_MAE"].map(lambda v: f"{v:.4f}"),
-                "R² Gap (Tr−Te)": diag_df["R2_Gap"].map(lambda v: f"{v:.4f}"),
-                "Fit Diagnosis": diag_df["Fit_Diagnosis"],
-            }
-        )
-        with c_t2:
-            fx_marker("btn-progress", id="export_bench_csv")
+        with c_h2:
             st.download_button(
-                "⬇ Export Publication Table (CSV)",
+                "Export Table CSV",
                 data=diag_df.to_csv(index=False).encode("utf-8"),
                 file_name="Table4_Generalization_Diagnostics.csv",
                 mime="text/csv",
-                key="dl_bench_table_csv",
+                key="dl_bench_csv",
                 width="stretch",
             )
-        st.dataframe(diag_display, width="stretch", hide_index=True)
 
-    # Actual vs Predicted Parity Scatter Plots (2x3 Grid)
-    with st.container(border=True):
-        c_p1, c_p2 = st.columns([6.5, 3.5], vertical_alignment="center")
-        with c_p1:
-            render_html(
-                '<div class="go-section-title">Actual vs. Predicted Parity Scatter Grid (All 6 Models)</div>'
-                '<div class="go-section-sub">1:1 ideal fit line, toggleable ±20% error envelope, and per-model R² / RMSE / MAE annotations</div>'
+        st.dataframe(
+            diag_df[
+                [
+                    "Model",
+                    "Train_R2",
+                    "CV_R2_Mean",
+                    "CV_R2_Std",
+                    "CV_RMSE_Mean",
+                    "Test_R2",
+                    "Test_RMSE",
+                    "Test_MAE",
+                    "R2_Gap",
+                    "Fit_Diagnosis",
+                ]
+            ],
+            width="stretch",
+            hide_index=True,
+            column_config={
+                "Model": st.column_config.TextColumn("Model"),
+                "Train_R2": st.column_config.NumberColumn("Train R²", format="%.4f"),
+                "CV_R2_Mean": st.column_config.NumberColumn("CV R² Mean", format="%.4f"),
+                "CV_R2_Std": st.column_config.NumberColumn("CV R² SD", format="%.4f"),
+                "CV_RMSE_Mean": st.column_config.NumberColumn("CV RMSE (MPa)", format="%.4f"),
+                "Test_R2": st.column_config.NumberColumn("Test R²", format="%.4f"),
+                "Test_RMSE": st.column_config.NumberColumn("Test RMSE (MPa)", format="%.4f"),
+                "Test_MAE": st.column_config.NumberColumn("Test MAE (MPa)", format="%.4f"),
+                "R2_Gap": st.column_config.NumberColumn("R² Gap (Tr−Te)", format="%.4f"),
+                "Fit_Diagnosis": st.column_config.TextColumn("Fit Diagnosis"),
+            },
+        )
+
+    sub_parity, sub_rec, sub_taylor = st.tabs(
+        ["Parity Plots", "REC Curves", "Taylor Diagrams"]
+    )
+
+    with sub_parity:
+        with st.container(border=True):
+            p1, p2, p3 = st.columns([3.5, 3.5, 3.0], vertical_alignment="center")
+            with p1:
+                split_choice = st.selectbox(
+                    "Evaluation Split",
+                    options=["Unseen Testing (n = 40)", "Training (n = 160)"],
+                    key="parity_split",
+                )
+            with p2:
+                show_band = st.checkbox(
+                    "Show ±20% Error Band",
+                    key="show_parity_band",
+                )
+            parity_png = cached_parity_png(split_choice, show_band, dark)
+            with p3:
+                st.download_button(
+                    "Download 300 DPI PNG",
+                    data=parity_png,
+                    file_name=f"GO_Concrete_Parity_{'Test' if 'Test' in split_choice else 'Train'}_300dpi.png",
+                    mime="image/png",
+                    key="dl_parity_png",
+                    width="stretch",
+                )
+            st.image(parity_png, width="stretch")
+
+    with sub_rec:
+        with st.container(border=True):
+            r1, r2 = st.columns([7.5, 2.5], vertical_alignment="center")
+            with r1:
+                render_html(
+                    '<div class="go-panel-title">Regression Error Characteristic (REC) Curves</div>'
+                    '<div class="go-panel-sub">Cumulative prediction accuracy (%) vs. absolute error tolerance (0–22 MPa)</div>'
+                )
+            rec_png = make_rec_curves_png(
+                xai["y_train"], xai["preds_train"], xai["y_test"], xai["preds_test"], dark
             )
-        with c_p2:
-            fx_marker("pill-glide", group="parity_split_toggle")
-            st.radio(
-                "Evaluation Split",
-                options=["Unseen Testing (n=40)", "Training (n=160)"],
-                horizontal=True,
-                key="parity_split",
-                label_visibility="collapsed",
+            with r2:
+                st.download_button(
+                    "Download 300 DPI PNG",
+                    data=rec_png,
+                    file_name="GO_Concrete_REC_Curves_300dpi.png",
+                    mime="image/png",
+                    key="dl_rec_png",
+                    width="stretch",
+                )
+            fig_rec = make_rec_curves_plotly(
+                xai["y_train"], xai["preds_train"], xai["y_test"], xai["preds_test"], dark
             )
+            st.plotly_chart(fig_rec, width="stretch", theme=None)
 
-        parity_png = cached_parity_png(
-            st.session_state["parity_split"],
-            st.session_state["show_parity_band"],
-            dark,
-        )
-        chart_header_with_menu(
-            title=f"Parity Plot — {st.session_state['parity_split']}",
-            subtitle="Use the corner menu to toggle the ±20% error band or export 300 DPI PNG",
-            menu_key="parity_grid",
-            png_bytes=parity_png,
-            png_filename=f"GO_Concrete_Parity_{'Test' if 'Test' in st.session_state['parity_split'] else 'Train'}_300dpi.png",
-            extra_toggle_label="Show ±20% Error Band",
-            extra_toggle_state_key="show_parity_band",
-        )
-        fx_marker("skeleton-handoff")
-        st.image(parity_png, width="stretch")
-
-    # REC Curves + 2-Panel Taylor Diagram
-    with st.container(border=True):
-        rec_png = make_rec_curves_png(
-            xai["y_train"], xai["preds_train"], xai["y_test"], xai["preds_test"], dark
-        )
-        chart_header_with_menu(
-            title="Regression Error Characteristic (REC) Curves",
-            subtitle="Cumulative prediction accuracy (%) across absolute error tolerances from 0 to 22 MPa",
-            menu_key="rec_curves",
-            png_bytes=rec_png,
-            png_filename="GO_Concrete_REC_Curves_300dpi.png",
-        )
-        fig_rec = make_rec_curves_plotly(
-            xai["y_train"], xai["preds_train"], xai["y_test"], xai["preds_test"], dark
-        )
-        fx_marker("skeleton-handoff")
-        st.plotly_chart(fig_rec, width="stretch", theme=None)
-
-    with st.container(border=True):
-        taylor_png = cached_taylor_png(dark)
-        chart_header_with_menu(
-            title="2-Panel Taylor Diagram (Training & Unseen Testing)",
-            subtitle="Simultaneous comparison of Standard Deviation (radial), Pearson Correlation r (azimuthal), and Centered RMSD arcs",
-            menu_key="taylor_diagram",
-            png_bytes=taylor_png,
-            png_filename="GO_Concrete_Taylor_Diagram_300dpi.png",
-        )
-        fx_marker("skeleton-handoff")
-        st.image(taylor_png, width="stretch")
+    with sub_taylor:
+        with st.container(border=True):
+            t1, t2 = st.columns([7.5, 2.5], vertical_alignment="center")
+            with t1:
+                render_html(
+                    '<div class="go-panel-title">2-Panel Taylor Diagram</div>'
+                    '<div class="go-panel-sub">Standard Deviation (radial), Pearson Correlation r (azimuthal), and Centered RMSD arcs</div>'
+                )
+            taylor_png = cached_taylor_png(dark)
+            with t2:
+                st.download_button(
+                    "Download 300 DPI PNG",
+                    data=taylor_png,
+                    file_name="GO_Concrete_Taylor_Diagram_300dpi.png",
+                    mime="image/png",
+                    key="dl_taylor_png",
+                    width="stretch",
+                )
+            st.image(taylor_png, width="stretch")
 
 
-def render_tab_xai_lab(
-    models: Dict[str, Any],
+# ------------------------------------------------------------------------------
+# TAB 3 — EXPLAINABILITY
+# ------------------------------------------------------------------------------
+def render_tab_explainability(
     xai: Dict[str, Any],
     dark: bool,
 ) -> None:
-    # ROW 1: Global TreeSHAP Importance + Beeswarm
-    c1, c2 = st.columns([1.0, 1.15], gap="medium")
-    with c1:
+    sub_global, sub_dep, sub_pdp, sub_local = st.tabs(
+        ["Global SHAP", "Feature Dependence", "PDP & ICE", "Local Specimen Audit"]
+    )
+
+    with sub_global:
+        g1, g2 = st.columns([1.0, 1.15], gap="medium")
+        with g1:
+            with st.container(border=True):
+                h1, h2 = st.columns([7.2, 2.8], vertical_alignment="center")
+                with h1:
+                    render_html(
+                        '<div class="go-panel-title">Mean |SHAP| Importance</div>'
+                        '<div class="go-panel-sub">Global feature ranking (PSO-XGBoost)</div>'
+                    )
+                bar_png = make_shap_global_bar_png(
+                    xai["mean_abs_shap"], FEATURE_COLS, dark
+                )
+                with h2:
+                    st.download_button(
+                        "PNG",
+                        data=bar_png,
+                        file_name="GO_Concrete_SHAP_Importance_300dpi.png",
+                        mime="image/png",
+                        key="dl_shap_bar_png",
+                        width="stretch",
+                    )
+                fig_bar = make_shap_global_bar_plotly(
+                    xai["mean_abs_shap"], FEATURE_COLS, dark
+                )
+                st.plotly_chart(fig_bar, width="stretch", theme=None)
+
+        with g2:
+            with st.container(border=True):
+                h1, h2 = st.columns([7.2, 2.8], vertical_alignment="center")
+                with h1:
+                    render_html(
+                        '<div class="go-panel-title">SHAP Summary Beeswarm (n = 200)</div>'
+                        '<div class="go-panel-sub">Directional impact of high vs. low feature values</div>'
+                    )
+                bee_png = cached_beeswarm_png(dark)
+                with h2:
+                    st.download_button(
+                        "PNG",
+                        data=bee_png,
+                        file_name="GO_Concrete_SHAP_Beeswarm_300dpi.png",
+                        mime="image/png",
+                        key="dl_shap_bee_png",
+                        width="stretch",
+                    )
+                st.image(bee_png, width="stretch")
+
+    with sub_dep:
         with st.container(border=True):
-            bar_png = make_shap_global_bar_png(xai["mean_abs_shap"], FEATURE_COLS, dark)
-            chart_header_with_menu(
-                title="Global TreeSHAP Feature Importance",
-                subtitle="Mean |SHAP| impact (MPa) and relative percentage contribution (PSO-XGBoost)",
-                menu_key="shap_global_bar",
-                png_bytes=bar_png,
-                png_filename="GO_Concrete_SHAP_Global_Importance_300dpi.png",
+            pairs_txt = " · ".join(
+                f"{it['feature_name']} × {it['partner_name']}"
+                for it in xai["top4_interactions"]
             )
-            fig_bar = make_shap_global_bar_plotly(xai["mean_abs_shap"], FEATURE_COLS, dark)
-            fx_marker("skeleton-handoff")
-            st.plotly_chart(fig_bar, width="stretch", theme=None)
+            h1, h2 = st.columns([7.5, 2.5], vertical_alignment="center")
+            with h1:
+                render_html(
+                    '<div class="go-panel-title">Top-4 SHAP Main-Effect & Interaction Plots</div>'
+                    f'<div class="go-panel-sub">Auto-detected interaction partners: {pairs_txt}</div>'
+                )
+            top4_png = cached_top4_interactions_png(dark)
+            with h2:
+                st.download_button(
+                    "Download 300 DPI PNG",
+                    data=top4_png,
+                    file_name="GO_Concrete_SHAP_Top4_Interactions_300dpi.png",
+                    mime="image/png",
+                    key="dl_shap_top4_png",
+                    width="stretch",
+                )
+            st.image(top4_png, width="stretch")
 
-    with c2:
+    with sub_pdp:
         with st.container(border=True):
-            bee_png = cached_beeswarm_png(dark)
-            chart_header_with_menu(
-                title="SHAP Summary Beeswarm Plot (n = 200)",
-                subtitle="Directional effect of high (yellow) vs. low (indigo) feature values on predicted CS (plasma)",
-                menu_key="shap_beeswarm",
-                png_bytes=bee_png,
-                png_filename="GO_Concrete_SHAP_Beeswarm_300dpi.png",
-            )
-            fx_marker("skeleton-handoff")
-            st.image(bee_png, width="stretch")
+            c_left, c_right = st.columns([7.2, 2.8], vertical_alignment="center")
+            with c_left:
+                show_ice = st.checkbox(
+                    "Overlay Individual Conditional Expectation (ICE) Curves",
+                    key="pdp_show_ice",
+                )
+            pdp_png = cached_pdp_ice_png(show_ice, dark)
+            with c_right:
+                st.download_button(
+                    "Download 300 DPI PNG",
+                    data=pdp_png,
+                    file_name=f"GO_Concrete_{'ICE_PDP' if show_ice else '1D_PDP'}_300dpi.png",
+                    mime="image/png",
+                    key="dl_pdp_png",
+                    width="stretch",
+                )
+            st.image(pdp_png, width="stretch")
 
-    # ROW 2: Top-4 SHAP Main-Effect & Interaction Plots
-    with st.container(border=True):
-        top4_png = cached_top4_interactions_png(dark)
-        pairs_txt = " · ".join(
-            f"{it['feature_name']} × {it['partner_name']}"
-            for it in xai["top4_interactions"]
-        )
-        chart_header_with_menu(
-            title="Top-4 SHAP Main-Effect & Interaction Plots",
-            subtitle=f"Auto-detected strongest interaction partners: {pairs_txt}",
-            menu_key="shap_top4_int",
-            png_bytes=top4_png,
-            png_filename="GO_Concrete_SHAP_Top4_Interactions_300dpi.png",
-        )
-        fx_marker("skeleton-handoff")
-        st.image(top4_png, width="stretch")
-
-    # ROW 3: Interactive Local Explanations (SHAP + LIME) for Held-Out Test Specimens (n=40)
-    with st.container(border=True):
-        render_html(
-            '<div class="go-section-title">Interactive Local Explanations (TreeSHAP + LIME) — Held-Out Test Specimens (n = 40)</div>'
-            '<div class="go-section-sub">Click the magnifying-glass pill to filter test specimens by ID (#1–#40) or observed CS (MPa)</div>'
-        )
-
-        y_test_vals = np.asarray(xai["y_test"], dtype=float)
-        pred_test_pso = np.asarray(xai["preds_test"]["PSO-XGBoost"], dtype=float)
-        X_test_df: pd.DataFrame = xai["X_test"]
-
-        specimen_records = [
-            {
-                "pos": i,
-                "label": f"Test #{i+1:02d} (Row {X_test_df.index[i]}) — Obs: {y_test_vals[i]:.1f} MPa | Pred: {pred_test_pso[i]:.1f} MPa",
-                "obs": y_test_vals[i],
-                "pred": pred_test_pso[i],
-                "err": pred_test_pso[i] - y_test_vals[i],
-            }
-            for i in range(len(y_test_vals))
-        ]
-
-        s_col1, s_col2 = st.columns([3.5, 6.5], vertical_alignment="center")
-        with s_col1:
-            fx_marker("search-expand")
-            spec_query = st.text_input(
-                "Search Test Specimens",
-                value="",
-                placeholder="Filter by #ID or CS (e.g. #05, 75, 24)...",
-                key="xai_specimen_search",
-                label_visibility="collapsed",
-            )
-        q_clean = spec_query.strip().lower()
-        filtered_specs = (
-            [r for r in specimen_records if q_clean in r["label"].lower()]
-            if q_clean
-            else specimen_records
-        )
-        if not filtered_specs:
-            st.warning(f"No held-out test specimens matched '{spec_query}'. Showing all 40 specimens.")
-            filtered_specs = specimen_records
-
-        with s_col2:
-            chosen = st.selectbox(
-                "Select Held-Out Test Specimen",
-                options=filtered_specs,
-                format_func=lambda r: r["label"],
-                key="xai_specimen_picker",
-                label_visibility="collapsed",
+    with sub_local:
+        with st.container(border=True):
+            render_html(
+                '<div class="go-panel-title">Held-Out Test Specimen Audit (n = 40)</div>'
+                '<div class="go-panel-sub">Inspect TreeSHAP and lazy-computed LIME local surrogate weights on unseen test specimens</div>'
             )
 
-        spec_pos = int(chosen["pos"])
-        spec_row = X_test_df.iloc[spec_pos]
-        spec_label = f"Test Specimen #{spec_pos+1:02d}"
-        obs_cs = float(chosen["obs"])
-        pred_cs = float(chosen["pred"])
-        abs_err = abs(pred_cs - obs_cs)
-        pct_err = 100.0 * abs_err / max(obs_cs, 1e-6)
+            y_test_vals = np.asarray(xai["y_test"], dtype=float)
+            pred_test_pso = np.asarray(xai["preds_test"]["PSO-XGBoost"], dtype=float)
+            X_test_df: pd.DataFrame = xai["X_test"]
 
-        m1, m2, m3, m4 = st.columns(4)
-        m1.metric("Observed CS (Lab)", f"{obs_cs:.2f} MPa")
-        m2.metric("PSO-XGBoost Predicted", f"{pred_cs:.2f} MPa", delta=f"{pred_cs - obs_cs:+.2f} MPa")
-        m3.metric("Absolute Error", f"{abs_err:.2f} MPa", delta=f"{pct_err:.1f}%", delta_color="off")
-        m4.metric(
-            "Key Mix",
-            f"w/b {spec_row['w/b']:.2f} · CA {spec_row['CA']:.0f}d",
-            delta=f"GC {spec_row['GC']:.3f}% · SC {spec_row['SC']:.2f}",
-            delta_color="off",
-        )
+            specimen_records = [
+                {
+                    "pos": i,
+                    "label": f"Test #{i + 1:02d} (Row {X_test_df.index[i]}) — Obs: {y_test_vals[i]:.1f} MPa | Pred: {pred_test_pso[i]:.1f} MPa",
+                    "obs": float(y_test_vals[i]),
+                    "pred": float(pred_test_pso[i]),
+                }
+                for i in range(len(y_test_vals))
+            ]
 
-        loc_c1, loc_c2 = st.columns(2, gap="medium")
-        with loc_c1:
-            spec_shap = np.asarray(xai["shap_values_test"][spec_pos], dtype=float)
-            shap_loc_png = make_live_shap_waterfall_png(
-                spec_shap,
-                FEATURE_COLS,
-                [float(spec_row[f]) for f in FEATURE_COLS],
-                float(xai["expected_value"]),
-                pred_cs,
-                dark,
-                title=f"TreeSHAP Local Explanation — {spec_label} (Obs: {obs_cs:.1f} MPa)",
+            f_col1, f_col2 = st.columns([3.5, 6.5], vertical_alignment="center")
+            with f_col1:
+                spec_query = st.text_input(
+                    "Filter Specimens",
+                    value="",
+                    placeholder="Filter by #ID or CS (e.g. #05, 75)...",
+                    key="xai_spec_filter",
+                )
+            q_clean = spec_query.strip().lower()
+            filtered_specs = (
+                [r for r in specimen_records if q_clean in r["label"].lower()]
+                if q_clean
+                else specimen_records
             )
-            chart_header_with_menu(
-                title=f"SHAP Local Breakdown ({spec_label})",
-                subtitle="Exact TreeSHAP additive attribution for this unseen specimen",
-                menu_key=f"local_shap_{spec_pos}",
-                png_bytes=shap_loc_png,
-                png_filename=f"GO_Concrete_SHAP_Specimen_{spec_pos+1:02d}_300dpi.png",
+            if not filtered_specs:
+                st.warning(f"No test specimens matched '{spec_query}'. Showing all 40.")
+                filtered_specs = specimen_records
+
+            with f_col2:
+                chosen = st.selectbox(
+                    "Select Held-Out Test Specimen",
+                    options=filtered_specs,
+                    format_func=lambda r: r["label"],
+                    key="xai_spec_select",
+                )
+
+            spec_pos = int(chosen["pos"])
+            spec_row = X_test_df.iloc[spec_pos]
+            spec_label = f"Test Specimen #{spec_pos + 1:02d}"
+            obs_cs = chosen["obs"]
+            pred_cs = chosen["pred"]
+            residual = pred_cs - obs_cs
+            abs_err = abs(residual)
+            pct_err = 100.0 * abs_err / max(obs_cs, 1e-6)
+
+            k1, k2, k3, k4 = st.columns(4)
+            k1.metric("Observed CS", f"{obs_cs:.2f} MPa")
+            k2.metric("PSO-XGBoost Predicted", f"{pred_cs:.2f} MPa", delta=f"{residual:+.2f} MPa")
+            k3.metric("Absolute Error", f"{abs_err:.2f} MPa", delta=f"{pct_err:.1f}%", delta_color="off")
+            k4.metric(
+                "Mix Summary",
+                f"w/b {spec_row['w/b']:.2f} · CA {spec_row['CA']:.0f}d",
+                delta=f"GC {spec_row['GC']:.3f}% · SC {spec_row['SC']:.2f}",
+                delta_color="off",
             )
-            fx_marker("skeleton-handoff")
-            st.image(shap_loc_png, width="stretch")
 
-        with loc_c2:
-            lime_list = compute_lime_for_test_specimen(spec_pos)
-            lime_png = make_lime_bar_png(lime_list, f"{spec_label} (Obs: {obs_cs:.1f} MPa)", dark)
-            chart_header_with_menu(
-                title=f"LIME Local Surrogate ({spec_label})",
-                subtitle="Local interpretable linear surrogate weights (fitted on training distribution)",
-                menu_key=f"local_lime_{spec_pos}",
-                png_bytes=lime_png,
-                png_filename=f"GO_Concrete_LIME_Specimen_{spec_pos+1:02d}_300dpi.png",
-            )
-            fx_marker("skeleton-handoff")
-            st.image(lime_png, width="stretch")
+            loc1, loc2 = st.columns(2, gap="medium")
+            with loc1:
+                spec_shap = np.asarray(xai["shap_values_test"][spec_pos], dtype=float)
+                shap_loc_png = make_live_shap_waterfall_png(
+                    spec_shap,
+                    FEATURE_COLS,
+                    [float(spec_row[f]) for f in FEATURE_COLS],
+                    float(xai["expected_value"]),
+                    pred_cs,
+                    dark,
+                    title=f"TreeSHAP — {spec_label} (Obs: {obs_cs:.1f} MPa)",
+                )
+                st.image(shap_loc_png, width="stretch")
+                st.download_button(
+                    "Download SHAP PNG",
+                    data=shap_loc_png,
+                    file_name=f"GO_Concrete_SHAP_Specimen_{spec_pos + 1:02d}_300dpi.png",
+                    mime="image/png",
+                    key=f"dl_loc_shap_{spec_pos}",
+                )
 
-    # ROW 4: 1D-PDP & ICE PLOTS (3x3 GRID)
-    with st.container(border=True):
-        pdp_png = cached_pdp_ice_png(st.session_state["pdp_show_ice"], dark)
-        mode_lbl = "ICE + 1D-PDP Overlay" if st.session_state["pdp_show_ice"] else "1D-PDP Average Only"
-        chart_header_with_menu(
-            title=f"1D Partial Dependence & ICE Grid — {mode_lbl}",
-            subtitle="Marginal effect across all 7 mix design features (toggle ICE overlay via top-right menu)",
-            menu_key="pdp_ice_grid",
-            png_bytes=pdp_png,
-            png_filename=f"GO_Concrete_{'ICE_PDP' if st.session_state['pdp_show_ice'] else '1D_PDP'}_300dpi.png",
-            extra_toggle_label="Overlay Individual Conditional Expectation (ICE) Curves",
-            extra_toggle_state_key="pdp_show_ice",
-        )
-        fx_marker("skeleton-handoff")
-        st.image(pdp_png, width="stretch")
+            with loc2:
+                lime_list = compute_lime_for_test_specimen(spec_pos)
+                lime_png = make_lime_bar_png(
+                    lime_list, f"{spec_label} (Obs: {obs_cs:.1f} MPa)", dark
+                )
+                st.image(lime_png, width="stretch")
+                st.download_button(
+                    "Download LIME PNG",
+                    data=lime_png,
+                    file_name=f"GO_Concrete_LIME_Specimen_{spec_pos + 1:02d}_300dpi.png",
+                    mime="image/png",
+                    key=f"dl_loc_lime_{spec_pos}",
+                )
 
 
-def render_tab_dataset_explorer(
+# ------------------------------------------------------------------------------
+# TAB 4 — DATASET
+# ------------------------------------------------------------------------------
+def render_tab_dataset(
     df: pd.DataFrame,
     metrics: Dict[str, Any],
     dark: bool,
 ) -> None:
-    # ROW 1: Search Expand Filterable Dataset Table
-    with st.container(border=True):
-        render_html(
-            '<div class="go-section-title">Interactive GO-Modified Concrete Dataset (n = 200)</div>'
-            '<div class="go-section-sub">Click the magnifying-glass pill to filter by numeric expressions (e.g., CS>70, CA=28, w/b<=0.35) or values</div>'
-        )
-        f1, f2, f3 = st.columns([5.0, 2.5, 2.5], vertical_alignment="center")
-        with f1:
-            fx_marker("search-expand")
-            ds_query = st.text_input(
-                "Filter Dataset",
-                value="",
-                placeholder="Try: CS > 70, CA = 28, w/b <= 0.35, or any number...",
-                key="dataset_search_input",
-                label_visibility="collapsed",
-            )
-        filtered_df = filter_dataframe_by_query(df, ds_query)
-        with f2:
-            st.caption(f"Showing **{len(filtered_df)}** of **{len(df)}** samples")
-        with f3:
-            fx_marker("btn-progress", id="dl_filtered_dataset")
-            st.download_button(
-                "⬇ Download Filtered CSV",
-                data=filtered_df.to_csv(index=False).encode("utf-8"),
-                file_name="GO_Concrete_Dataset_Filtered.csv",
-                mime="text/csv",
-                key="dl_ds_csv_btn",
-                width="stretch",
-            )
-        st.dataframe(filtered_df, width="stretch", height=300)
+    sub_table, sub_stats, sub_corr, sub_dist = st.tabs(
+        ["Data Table", "Descriptive Stats", "Correlations", "Distributions"]
+    )
 
-    # ROW 2: Table 1 Descriptive Statistics + Pearson Correlation Heatmap
-    d_col1, d_col2 = st.columns([1.05, 1.0], gap="medium")
-    with d_col1:
+    with sub_table:
         with st.container(border=True):
-            render_html(
-                '<div class="go-section-title">Table 1 — Descriptive Statistics</div>'
-                '<div class="go-section-sub">Manuscript summary across all 7 input features and CS target (n = 200)</div>'
-            )
+            f1, f2, f3 = st.columns([5.5, 2.2, 2.3], vertical_alignment="center")
+            with f1:
+                ds_query = st.text_input(
+                    "Filter Dataset",
+                    value="",
+                    placeholder="Expression (CS > 70, CA = 28, w/b <= 0.35) or value...",
+                    key="ds_filter_input",
+                    label_visibility="collapsed",
+                )
+            filtered_df = filter_dataframe_by_query(df, ds_query)
+            with f2:
+                st.caption(f"Showing **{len(filtered_df)}** / **{len(df)}** rows")
+            with f3:
+                st.download_button(
+                    "Download CSV",
+                    data=filtered_df.to_csv(index=False).encode("utf-8"),
+                    file_name="GO_Concrete_Dataset_Filtered.csv",
+                    mime="text/csv",
+                    key="dl_ds_filtered_csv",
+                    width="stretch",
+                )
+            st.dataframe(filtered_df, width="stretch", height=420)
+
+    with sub_stats:
+        with st.container(border=True):
+            s1, s2 = st.columns([7.5, 2.5], vertical_alignment="center")
+            with s1:
+                render_html(
+                    '<div class="go-panel-title">Table 1 — Descriptive Statistics (n = 200)</div>'
+                    '<div class="go-panel-sub">Manuscript summary across all 7 input features and Compressive Strength (CS)</div>'
+                )
             stats_df = pd.DataFrame(metrics["descriptive_stats"])
-            st.dataframe(stats_df, width="stretch", hide_index=True, height=330)
-            fx_marker("btn-progress", id="dl_table1_stats")
-            st.download_button(
-                "⬇ Export Table 1 (CSV)",
-                data=stats_df.to_csv(index=False).encode("utf-8"),
-                file_name="Table1_Descriptive_Stats.csv",
-                mime="text/csv",
-                key="dl_table1_btn",
+            with s2:
+                st.download_button(
+                    "Export Table 1 CSV",
+                    data=stats_df.to_csv(index=False).encode("utf-8"),
+                    file_name="Table1_Descriptive_Stats.csv",
+                    mime="text/csv",
+                    key="dl_table1_csv",
+                    width="stretch",
+                )
+            st.dataframe(
+                stats_df,
                 width="stretch",
+                hide_index=True,
+                column_config={
+                    "Parameter": st.column_config.TextColumn("Parameter"),
+                    "Count": st.column_config.NumberColumn("Count", format="%d"),
+                    "Mean": st.column_config.NumberColumn("Mean", format="%.4f"),
+                    "SD": st.column_config.NumberColumn("SD", format="%.4f"),
+                    "Min": st.column_config.NumberColumn("Min", format="%.4f"),
+                    "25%": st.column_config.NumberColumn("25%", format="%.4f"),
+                    "Median": st.column_config.NumberColumn("Median", format="%.4f"),
+                    "75%": st.column_config.NumberColumn("75%", format="%.4f"),
+                    "Max": st.column_config.NumberColumn("Max", format="%.4f"),
+                },
             )
 
-    with d_col2:
+    with sub_corr:
         with st.container(border=True):
+            c1, c2 = st.columns([7.5, 2.5], vertical_alignment="center")
+            with c1:
+                render_html(
+                    '<div class="go-panel-title">Pearson Linear Correlation Matrix</div>'
+                    '<div class="go-panel-sub">Centered at r = 0 (RdBu_r), annotated to 2 decimal places</div>'
+                )
             corr_png = cached_corr_png(dark)
-            chart_header_with_menu(
-                title="Pearson Linear Correlation Matrix",
-                subtitle="Centered at r = 0 (RdBu_r) annotated to 2 decimal places",
-                menu_key="corr_heatmap",
-                png_bytes=corr_png,
-                png_filename="GO_Concrete_Pearson_Correlation_300dpi.png",
-            )
-            fx_marker("skeleton-handoff")
+            with c2:
+                st.download_button(
+                    "Download 300 DPI PNG",
+                    data=corr_png,
+                    file_name="GO_Concrete_Pearson_Correlation_300dpi.png",
+                    mime="image/png",
+                    key="dl_corr_png",
+                    width="stretch",
+                )
             st.image(corr_png, width="stretch")
 
-    # ROW 3: Interactive Parallel Coordinates (Brushable High-Strength Mix Windows)
-    with st.container(border=True):
-        render_html(
-            '<div class="go-section-title">Interactive Parallel Coordinate Plot (Brushable Mix Design Windows)</div>'
-            '<div class="go-section-sub">Drag directly along any vertical axis (e.g., CS ≥ 70 MPa) to isolate high-performance graphene oxide mix windows</div>'
-        )
-        fig_pc = make_parallel_coordinates_plotly(df, dark)
-        fx_marker("skeleton-handoff")
-        st.plotly_chart(fig_pc, width="stretch", theme=None)
+    with sub_dist:
+        with st.container(border=True):
+            render_html(
+                '<div class="go-panel-title">Parallel Coordinates (Brushable Mix Design Windows)</div>'
+                '<div class="go-panel-sub">Drag along any vertical axis (e.g., CS ≥ 70 MPa) to isolate high-strength regions</div>'
+            )
+            fig_pc = make_parallel_coordinates_plotly(df, dark)
+            st.plotly_chart(fig_pc, width="stretch", theme=None)
 
-    # ROW 4: Bivariate KDE Density Contours (3x3 Grid)
-    with st.container(border=True):
-        kde_png = cached_kde_png(dark)
-        chart_header_with_menu(
-            title="Bivariate KDE Density Contours — Input Features vs. CS (MPa)",
-            subtitle="Joint empirical density contours (YlGnBu) overlaid with all 200 laboratory & literature specimens",
-            menu_key="kde_grid",
-            png_bytes=kde_png,
-            png_filename="GO_Concrete_KDE_Density_Contours_300dpi.png",
-        )
-        fx_marker("skeleton-handoff")
-        st.image(kde_png, width="stretch")
+        with st.container(border=True):
+            d1, d2 = st.columns([7.5, 2.5], vertical_alignment="center")
+            with d1:
+                render_html(
+                    '<div class="go-panel-title">Bivariate KDE Density Contours</div>'
+                    '<div class="go-panel-sub">Joint empirical density (YlGnBu) overlaid with all 200 samples vs. CS (MPa)</div>'
+                )
+            kde_png = cached_kde_png(dark)
+            with d2:
+                st.download_button(
+                    "Download 300 DPI PNG",
+                    data=kde_png,
+                    file_name="GO_Concrete_KDE_Contours_300dpi.png",
+                    mime="image/png",
+                    key="dl_kde_png",
+                    width="stretch",
+                )
+            st.image(kde_png, width="stretch")
 
 
 # ------------------------------------------------------------------------------
@@ -1142,80 +1149,46 @@ def main() -> None:
     init_session_state()
 
     dark = bool(st.session_state["dark_mode"])
-
-    # Inject synchronized Dark/Light CSS & single idempotent parent-DOM interaction engine
     st.markdown(get_theme_css(dark), unsafe_allow_html=True)
-    inject_interaction_engine()
 
-    # Load lightweight precomputed metrics JSON (<1 ms, zero ML / zero CV / zero pickle)
+    # Zero-pickle, single-threaded, cached loaders (~0.3s cold boot)
     metrics = load_metrics_summary()
-
-    # FIRST-LOAD INTERACTIVE START MORPH & 6-STEP GUIDED BUILD OVERLAY
-    # Renders immediately without blocking on model loading, sklearn fitting, or SHAP/LIME!
-    if not st.session_state["tutorial_done"]:
-        pso_stats = metrics["models_by_name"]["PSO-XGBoost"]
-        default_preds = metrics.get("default_median_preds") or {
-            name: float(TARGET_META["median"]) for name in MODEL_ORDER
-        }
-        render_interactive_tutorial(
-            dark=dark,
-            live_default_cs=float(default_preds.get("PSO-XGBoost", TARGET_META["median"])),
-            best_test_r2=float(pso_stats["Test_R2"]),
-            best_test_rmse=float(pso_stats["Test_RMSE"]),
-            model_preds_default=default_preds,
-        )
-        return
-
-    # Load dataset, portable NPZ XAI arrays, and native JSON + lightweight sklearn models
-    # ONLY after entering the live dashboard (all single-threaded, cached, ~130 ms total).
     df = load_dataset()
     xai = load_precomputed_xai()
     models = load_all_models()
 
     # --------------------------------------------------------------------------
-    # SIDEBAR: BRANDING, THEME TOGGLE SQUASH, ACTIVE BADGE & 7 MIX SLIDERS
-    # (Duplicate navigation & model selectors removed — pill bars live in main)
+    # CLEAN SINGLE-PURPOSE SIDEBAR (MIX INPUTS ONLY)
     # --------------------------------------------------------------------------
     with st.sidebar:
         render_html(
-            """
-            <div class="go-sidebar-brand">
-                <div class="go-sidebar-logo">🧪 GO-Concrete CS &amp; XAI Lab</div>
-                <div class="go-sidebar-meta">Graphene Oxide-Modified Cementitious Composites · n = 200</div>
-            </div>
-            """
+            '<div class="go-wordmark">GO-Concrete CS Lab</div>'
+            '<div class="go-wordmark-sub">Graphene Oxide-Modified Concrete · XAI</div>'
         )
 
-        # 1. TOGGLE SQUASH — Dark / Light Mode Switch
-        fx_marker("toggle-squash")
-        st.toggle(
-            "Obsidian Dark Mode" if dark else "Academic Light Mode",
-            key="dark_mode",
-            help="Dynamically switches both the Streamlit UI and every Plotly/Matplotlib figure.",
+        st.toggle("Dark Mode", key="dark_mode")
+
+        st.selectbox(
+            "Mix Preset",
+            options=PRESET_OPTIONS,
+            key="mix_preset",
+            on_change=_on_preset_change,
         )
 
-        cur_m = st.session_state["active_model"]
-        cur_m_stats = metrics["models_by_name"][cur_m]
-        render_html(
-            f"""
-            <div class="go-model-badge">
-                <span>Active: {cur_m}</span>
-                <strong>Test R²: {cur_m_stats['Test_R2']:.4f}</strong>
-            </div>
-            """
-        )
+        st.divider()
+        st.caption("MIX DESIGN PARAMETERS")
 
-        # 7 Mix Design Inputs (Synced Slider + Precise Numeric Input)
-        st.caption("MIX DESIGN PARAMETERS (EXACT BOUNDS)")
         for feat in FEATURE_COLS:
             meta = FEATURE_META[feat]
+            cur_val = float(st.session_state["mix_vals"][feat])
+            fmt_val = f"{cur_val:.0f}" if meta["format"] == "%.0f" else (
+                f"{cur_val:.3f}" if meta["format"] == "%.3f" else f"{cur_val:.2f}"
+            )
             render_html(
-                f"""
-                <div class="go-feat-label">
-                    <span class="go-feat-name">{meta['short']} · {meta['name']}</span>
-                    <span class="go-feat-range">{meta['min']:g}–{meta['max']:g} {meta['unit']}</span>
-                </div>
-                """
+                f'<div class="go-param-row">'
+                f'<span class="go-param-label">{meta["short"]} · {meta["name"]}</span>'
+                f'<span class="go-param-val">{fmt_val} {meta["unit"]}</span>'
+                f'</div>'
             )
             sc1, sc2 = st.columns([6.2, 3.8], vertical_alignment="center")
             with sc1:
@@ -1244,107 +1217,47 @@ def main() -> None:
                 )
 
         st.divider()
-
-        # 7. HOLD TO CONFIRM — Hold to Reset All Sliders (0.8s)
-        fx_marker("hold-confirm")
         st.button(
-            "⏱ Hold to Reset All Sliders",
-            key="btn_hold_reset_sliders",
-            on_click=_reset_all_sliders,
+            "Reset to Median",
+            key="btn_reset_median",
+            on_click=_reset_to_median,
             width="stretch",
-            help="Press and hold for 0.8 seconds to reset all 7 mix parameters to dataset medians.",
         )
-
-        # Replay Interactive Build
-        if st.button(
-            "✨ Replay Interactive Build",
-            key="btn_replay_tutorial",
-            width="stretch",
-        ):
-            st.session_state["tutorial_done"] = False
-            st.rerun()
 
     # --------------------------------------------------------------------------
-    # MAIN WORKSPACE TOP BAR, GLIDE NAVIGATION & MAGNETIC CTA
+    # MINIMAL SINGLE-LINE TOP HEADER + NATIVE PRIMARY TABS
     # --------------------------------------------------------------------------
-    pso_r2 = metrics["models_by_name"]["PSO-XGBoost"]["Test_R2"]
-    render_html(
-        f"""
-        <div class="go-topbar">
-            <div>
-                <div class="go-topbar-title">GO-Concrete CS Predictor &amp; XAI Lab</div>
-                <div class="go-topbar-sub">
-                    Graphene Oxide-Modified Concrete Compressive Strength Prediction &amp; Explainable AI Platform
-                </div>
-            </div>
-            <div class="go-chip-row">
-                <span class="go-chip"><span class="go-chip-dot"></span>PSO-XGBoost Test R² = {pso_r2:.4f}</span>
-                <span class="go-chip">200 Samples (160 Train / 40 Test)</span>
-                <span class="go-chip">{'Obsidian Dark' if dark else 'Academic Light'}</span>
-            </div>
-        </div>
-        """
-    )
+    best_model = metrics["best_model"]
+    best_r2 = float(metrics["models_by_name"][best_model]["Test_R2"])
+    n_samples = int(metrics["dataset"]["n_samples"])
 
-    # Top Tap Pill Glide Nav + Magnetic Primary CTA
-    nav_c1, nav_c2 = st.columns([7.8, 2.2], vertical_alignment="center")
-    with nav_c1:
-        if "top_tab_radio" not in st.session_state:
-            st.session_state["top_tab_radio"] = st.session_state["active_tab"]
-        fx_marker("pill-glide", group="main_top_tabs")
-        st.radio(
-            "Primary Workspace Tabs",
-            options=[tab["id"] for tab in TABS],
-            format_func=lambda tid: next(
-                f"{t['icon']}  {t['label']}" for t in TABS if t["id"] == tid
-            ),
-            horizontal=True,
-            key="top_tab_radio",
-            on_change=_sync_tab_from_top,
-            label_visibility="collapsed",
+    hdr_l, hdr_r = st.columns([8.2, 1.8], vertical_alignment="center")
+    with hdr_l:
+        render_html(
+            f'<div class="go-header-title">GO-Concrete CS Lab</div>'
+            f'<div class="go-header-meta">Compressive Strength Prediction &amp; Explainable AI · '
+            f'n = {n_samples} · Lead Model: {best_model} (Test R² = {best_r2:.4f})</div>'
         )
-    with nav_c2:
-        fx_marker("magnetic")
-        st.button(
-            "⚡ Predict & Analyze",
-            type="primary",
-            key="btn_magnetic_predict",
-            on_click=_on_predict_analyze_click,
-            width="stretch",
-            help="Jump to Live Predictor and refresh mix inference & TreeSHAP attribution.",
-        )
-        if st.session_state.pop("show_predict_toast", False):
-            st.toast(
-                f"Analyzed mix with {st.session_state['active_model']} — TreeSHAP & What-If synced!",
-                icon="⚡",
-            )
+    with hdr_r:
+        if hasattr(st, "dialog"):
+            if st.button("Methodology & Guide", key="btn_open_guide", width="stretch"):
+                _open_guide_dialog(metrics)
+        else:
+            with st.popover("Methodology & Guide", width="stretch"):
+                _render_guide_body(metrics)
 
-    # Secondary Tap Pill Glide: 6-Model Quick Selector Bar
-    if "top_model_radio" not in st.session_state:
-        st.session_state["top_model_radio"] = st.session_state["active_model"]
-    fx_marker("pill-glide", group="main_model_selector")
-    st.radio(
-        "Active Model Selector",
-        options=MODEL_ORDER,
-        horizontal=True,
-        key="top_model_radio",
-        on_change=_sync_model_from_top,
-        label_visibility="collapsed",
-    )
-    st.caption(
-        f"**{st.session_state['active_model']}** — {MODEL_DESCRIPTIONS[st.session_state['active_model']]}"
+    tab_predict, tab_bench, tab_xai, tab_data = st.tabs(
+        ["Predict", "Benchmarks", "Explainability", "Dataset"]
     )
 
-    # ROUTE ACTIVE TAB
-    active_tab = st.session_state["active_tab"]
-    if active_tab == "Live Predictor":
-        render_tab_live_predictor(models, metrics, xai, df, dark)
-    elif active_tab == "Benchmarking":
-        render_tab_benchmarking(metrics, xai, dark)
-    elif active_tab == "XAI Lab":
-        render_tab_xai_lab(models, xai, dark)
-    else:
-        render_tab_dataset_explorer(df, metrics, dark)
+    with tab_predict:
+        render_tab_predict(models, metrics, xai, df, dark)
+    with tab_bench:
+        render_tab_benchmarks(metrics, xai, dark)
+    with tab_xai:
+        render_tab_explainability(xai, dark)
+    with tab_data:
+        render_tab_dataset(df, metrics, dark)
 
 
 if __name__ == "__main__":
