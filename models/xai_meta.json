@@ -1,0 +1,57 @@
+{
+  "feature_cols": [
+    "SC",
+    "GD",
+    "GT",
+    "GC",
+    "w/b",
+    "US",
+    "CA"
+  ],
+  "target_col": "CS",
+  "model_order": [
+    "PSO-XGBoost",
+    "XGBoost",
+    "RF",
+    "DT",
+    "KNN",
+    "SVR"
+  ],
+  "expected_value": 47.13571548461914,
+  "top4_idx": [
+    2,
+    6,
+    4,
+    1
+  ],
+  "top4_interactions": [
+    {
+      "feature_idx": 2,
+      "feature_name": "GT",
+      "partner_idx": 4,
+      "partner_name": "w/b",
+      "interaction_corr": 0.239
+    },
+    {
+      "feature_idx": 6,
+      "feature_name": "CA",
+      "partner_idx": 0,
+      "partner_name": "SC",
+      "interaction_corr": 0.1807
+    },
+    {
+      "feature_idx": 4,
+      "feature_name": "w/b",
+      "partner_idx": 2,
+      "partner_name": "GT",
+      "interaction_corr": 0.3921
+    },
+    {
+      "feature_idx": 1,
+      "feature_name": "GD",
+      "partner_idx": 2,
+      "partner_name": "GT",
+      "interaction_corr": 0.3931
+    }
+  ]
+}

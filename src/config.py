@@ -8,7 +8,10 @@ DATA_DIR = REPO_ROOT / "data"
 DATA_PATH = DATA_DIR / "dataset for machine learning.csv"
 MODELS_DIR = REPO_ROOT / "models"
 METRICS_PATH = MODELS_DIR / "metrics_summary.json"
-XAI_CACHE_PATH = MODELS_DIR / "precomputed_xai.joblib"
+PSO_XGB_JSON_PATH = MODELS_DIR / "pso_xgboost.json"
+XGB_JSON_PATH = MODELS_DIR / "xgboost.json"
+XAI_NPZ_PATH = MODELS_DIR / "precomputed_xai.npz"
+XAI_META_PATH = MODELS_DIR / "xai_meta.json"
 
 RANDOM_STATE = 42
 TARGET_COL = "CS"

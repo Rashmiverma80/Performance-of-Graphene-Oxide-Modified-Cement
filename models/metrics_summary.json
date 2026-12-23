@@ -191,6 +191,14 @@
       "Fit_Diagnosis": "Underfitting / Poor Fit"
     }
   },
+  "default_median_preds": {
+    "PSO-XGBoost": 47.2798,
+    "XGBoost": 50.7465,
+    "RF": 53.7754,
+    "DT": 57.1789,
+    "KNN": 39.1974,
+    "SVR": 50.4723
+  },
   "descriptive_stats": [
     {
       "Parameter": "SC",

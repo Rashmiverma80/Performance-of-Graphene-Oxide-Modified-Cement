@@ -1,12 +1,18 @@
-"""Shared leakage-free ML training, evaluation, and XAI computation pipeline.
+"""Shared leakage-free ML training, portable JSON/NPZ persistence, and XAI pipeline.
 
-Single source of truth imported by both `train_models.py` (offline artifact export)
-and `app.py` (automatic version-proof in-memory fallback when cross-version `.joblib`
-loading fails, e.g., Windows Python 3.12 pickles loaded on Linux Python 3.14).
+Zero-pickle architecture designed for cross-version Python (3.11 / 3.12 / 3.14) and
+low-CPU Streamlit Community Cloud containers:
+- XGBoost & PSO-XGBoost are saved/loaded using native XGBoost JSON (`save_model`/`load_model`).
+- Precomputed splits, predictions, TreeSHAP matrices, and 1D-PDP/ICE grids are stored in a
+  compressed NumPy archive (`models/precomputed_xai.npz`, `allow_pickle=False`) paired with
+  `models/xai_meta.json` and `models/metrics_summary.json`.
+- Lightweight scikit-learn baselines (SVR, KNN, DT, RF) are fit directly in memory on the
+  160-row training split with `n_jobs=1` (~100 ms total, zero pickle errors, zero CPU spike).
 """
 
 from __future__ import annotations
 
+import json
 import shutil
 import warnings
 from pathlib import Path
@@ -14,7 +20,6 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 import pandas as pd
-import shap
 import xgboost as xgb
 from sklearn.ensemble import RandomForestRegressor
 from sklearn.inspection import partial_dependence
@@ -31,9 +36,17 @@ from src.config import (
     DATA_DIR,
     DATA_PATH,
     FEATURE_COLS,
+    FEATURE_META,
+    METRICS_PATH,
+    MODEL_ORDER,
+    MODELS_DIR,
+    PSO_XGB_JSON_PATH,
     RANDOM_STATE,
     REPO_ROOT,
     TARGET_COL,
+    XAI_META_PATH,
+    XAI_NPZ_PATH,
+    XGB_JSON_PATH,
 )
 
 warnings.filterwarnings("ignore")
@@ -47,6 +60,22 @@ PSO_XGB_PARAMS: Dict[str, Any] = {
     "reg_alpha": 1.1388,
     "reg_lambda": 1.05,
 }
+
+XGB_PARAMS: Dict[str, Any] = {
+    "n_estimators": 150,
+    "max_depth": 4,
+    "learning_rate": 0.05,
+    "subsample": 0.8,
+    "colsample_bytree": 0.8,
+    "reg_alpha": 0.1,
+    "reg_lambda": 1.0,
+}
+
+SKLEARN_MODEL_NAMES: Tuple[str, ...] = ("SVR", "KNN", "DT", "RF")
+
+
+def _safe_key(name: str) -> str:
+    return name.lower().replace("-", "_").replace(" ", "_")
 
 
 def locate_and_prepare_dataset(copy_if_fallback: bool = True) -> Path:
@@ -104,8 +133,8 @@ def load_and_clean_dataset(csv_path: Optional[Path] = None) -> pd.DataFrame:
     return df
 
 
-def build_models() -> Dict[str, Any]:
-    """Instantiate all 6 benchmark models with exact locked hyperparameters."""
+def build_sklearn_models() -> Dict[str, Any]:
+    """Instantiate the 4 lightweight scikit-learn baselines strictly with n_jobs=1."""
     return {
         "SVR": Pipeline(
             [
@@ -116,7 +145,7 @@ def build_models() -> Dict[str, Any]:
         "KNN": Pipeline(
             [
                 ("scaler", StandardScaler()),
-                ("model", KNeighborsRegressor(n_neighbors=5, weights="distance")),
+                ("model", KNeighborsRegressor(n_neighbors=5, weights="distance", n_jobs=1)),
             ]
         ),
         "DT": DecisionTreeRegressor(
@@ -129,27 +158,84 @@ def build_models() -> Dict[str, Any]:
             max_depth=8,
             min_samples_leaf=2,
             random_state=RANDOM_STATE,
-            n_jobs=-1,
+            n_jobs=1,
         ),
+    }
+
+
+def build_xgboost_models() -> Dict[str, xgb.XGBRegressor]:
+    """Instantiate XGBoost & PSO-XGBoost with locked hyperparameters and n_jobs=1."""
+    return {
         "XGBoost": xgb.XGBRegressor(
-            n_estimators=150,
-            max_depth=4,
-            learning_rate=0.05,
-            subsample=0.8,
-            colsample_bytree=0.8,
-            reg_alpha=0.1,
-            reg_lambda=1.0,
+            **XGB_PARAMS,
             random_state=RANDOM_STATE,
-            n_jobs=-1,
+            n_jobs=1,
             verbosity=0,
         ),
         "PSO-XGBoost": xgb.XGBRegressor(
             **PSO_XGB_PARAMS,
             random_state=RANDOM_STATE,
-            n_jobs=-1,
+            n_jobs=1,
             verbosity=0,
         ),
     }
+
+
+def build_models() -> Dict[str, Any]:
+    """Instantiate all 6 benchmark models with exact locked hyperparameters (n_jobs=1)."""
+    models: Dict[str, Any] = {}
+    models.update(build_sklearn_models())
+    models.update(build_xgboost_models())
+    return models
+
+
+def load_or_fit_models_fast(
+    X_train: pd.DataFrame,
+    y_train: pd.Series,
+) -> Dict[str, Any]:
+    """Load XGBoost models from native JSON and fit the 4 tiny sklearn baselines in memory.
+
+    - Zero `joblib.load()` or pickle calls.
+    - Strictly `n_jobs=1` everywhere to prevent Streamlit Cloud CPU throttling.
+    - Fits SVR, KNN, DT, RF on 160 rows in ~100 ms.
+    """
+    models: Dict[str, Any] = {}
+
+    # 1. Load native JSON XGBoost models (zero pickle, ~5 ms)
+    xgb_specs = [
+        ("PSO-XGBoost", PSO_XGB_JSON_PATH, PSO_XGB_PARAMS),
+        ("XGBoost", XGB_JSON_PATH, XGB_PARAMS),
+    ]
+    smoke_row = X_train.iloc[[0]]
+    for name, json_path, params in xgb_specs:
+        loaded_ok = False
+        if json_path.exists():
+            try:
+                reg = xgb.XGBRegressor(
+                    **params, random_state=RANDOM_STATE, n_jobs=1, verbosity=0
+                )
+                reg.load_model(str(json_path))
+                reg.set_params(n_jobs=1)
+                pred = np.asarray(reg.predict(smoke_row), dtype=float).ravel()
+                if pred.size == 1 and np.isfinite(pred[0]):
+                    models[name] = reg
+                    loaded_ok = True
+            except Exception:
+                loaded_ok = False
+        if not loaded_ok:
+            reg = xgb.XGBRegressor(
+                **params, random_state=RANDOM_STATE, n_jobs=1, verbosity=0
+            )
+            reg.fit(X_train, y_train)
+            models[name] = reg
+
+    # 2. Fit the 4 lightweight sklearn baselines directly in memory (160 rows, n_jobs=1)
+    sk_models = build_sklearn_models()
+    for name, est in sk_models.items():
+        est.fit(X_train, y_train)
+        models[name] = est
+
+    return {name: models[name] for name in MODEL_ORDER}
 
 
 def diagnose_fit(test_r2: float, gap: float) -> str:
@@ -170,7 +256,9 @@ def safe_float_expected_value(val: Any) -> float:
 
 
 def build_shap_explainer(pso_model: Any, background_X: pd.DataFrame) -> Any:
-    """Construct a TreeSHAP explainer with version-safe fallbacks across XGBoost/SHAP releases."""
+    """Lazily import shap and construct a version-safe TreeSHAP explainer."""
+    import shap
+
     try:
         return shap.TreeExplainer(pso_model)
     except Exception:
@@ -179,7 +267,6 @@ def build_shap_explainer(pso_model: Any, background_X: pd.DataFrame) -> Any:
         return shap.TreeExplainer(pso_model.get_booster())
     except Exception:
         pass
-    # Ultimate version-proof fallback using model-agnostic Exact/Permutation explainer
     return shap.Explainer(pso_model.predict, background_X)
 
 
@@ -198,15 +285,132 @@ def compute_shap_values_matrix(explainer: Any, X_df: pd.DataFrame) -> Tuple[floa
     return exp_val, vals
 
 
+def save_portable_artifacts(
+    models: Dict[str, Any],
+    metrics_summary: Dict[str, Any],
+    precomputed_xai: Dict[str, Any],
+) -> None:
+    """Persist zero-pickle portable artifacts: XGBoost JSON, NPZ archive, and JSON metadata."""
+    MODELS_DIR.mkdir(parents=True, exist_ok=True)
+
+    # 1. Native XGBoost JSON models
+    models["PSO-XGBoost"].save_model(str(PSO_XGB_JSON_PATH))
+    models["XGBoost"].save_model(str(XGB_JSON_PATH))
+
+    # 2. Compressed NumPy archive (pure numeric arrays — readable with allow_pickle=False)
+    npz_payload: Dict[str, np.ndarray] = {
+        "X_train": precomputed_xai["X_train"].to_numpy(dtype=np.float64),
+        "X_test": precomputed_xai["X_test"].to_numpy(dtype=np.float64),
+        "X_train_index": np.asarray(precomputed_xai["X_train"].index.to_numpy(), dtype=np.int64),
+        "X_test_index": np.asarray(precomputed_xai["X_test"].index.to_numpy(), dtype=np.int64),
+        "y_train": np.asarray(precomputed_xai["y_train"].to_numpy(), dtype=np.float64),
+        "y_test": np.asarray(precomputed_xai["y_test"].to_numpy(), dtype=np.float64),
+        "expected_value": np.asarray([float(precomputed_xai["expected_value"])], dtype=np.float64),
+        "shap_values_all": np.asarray(precomputed_xai["shap_values_all"], dtype=np.float64),
+        "shap_values_test": np.asarray(precomputed_xai["shap_values_test"], dtype=np.float64),
+        "mean_abs_shap": np.asarray(precomputed_xai["mean_abs_shap"], dtype=np.float64),
+        "top4_idx": np.asarray(precomputed_xai["top4_idx"], dtype=np.int64),
+    }
+
+    for name in MODEL_ORDER:
+        sk = _safe_key(name)
+        npz_payload[f"preds_train_{sk}"] = np.asarray(
+            precomputed_xai["preds_train"][name], dtype=np.float64
+        )
+        npz_payload[f"preds_test_{sk}"] = np.asarray(
+            precomputed_xai["preds_test"][name], dtype=np.float64
+        )
+
+    for idx, feat in enumerate(FEATURE_COLS):
+        pdp_item = precomputed_xai["pdp_ice"][feat]
+        npz_payload[f"pdp_grid_{idx}"] = np.asarray(pdp_item["grid"], dtype=np.float64)
+        npz_payload[f"pdp_avg_{idx}"] = np.asarray(pdp_item["average"], dtype=np.float64)
+        npz_payload[f"pdp_ind_{idx}"] = np.asarray(pdp_item["individual"], dtype=np.float64)
+
+    np.savez_compressed(str(XAI_NPZ_PATH), **npz_payload)
+
+    # 3. Companion XAI JSON metadata (labels, interactions, scalar values)
+    xai_meta = {
+        "feature_cols": list(FEATURE_COLS),
+        "target_col": TARGET_COL,
+        "model_order": list(MODEL_ORDER),
+        "expected_value": float(precomputed_xai["expected_value"]),
+        "top4_idx": [int(i) for i in precomputed_xai["top4_idx"]],
+        "top4_interactions": precomputed_xai["top4_interactions"],
+    }
+    with open(XAI_META_PATH, "w", encoding="utf-8") as fh:
+        json.dump(xai_meta, fh, indent=2)
+
+    # 4. Precomputed metrics summary JSON
+    with open(METRICS_PATH, "w", encoding="utf-8") as fh:
+        json.dump(metrics_summary, fh, indent=2)
+
+
+def load_portable_xai(df_clean: pd.DataFrame) -> Optional[Dict[str, Any]]:
+    """Load precomputed XAI arrays from `precomputed_xai.npz` + `xai_meta.json` (zero pickle)."""
+    if not (XAI_NPZ_PATH.exists() and XAI_META_PATH.exists()):
+        return None
+    try:
+        with open(XAI_META_PATH, "r", encoding="utf-8") as fh:
+            meta = json.load(fh)
+
+        feature_cols: List[str] = list(meta["feature_cols"])
+        target_col: str = str(meta["target_col"])
+        model_order: List[str] = list(meta["model_order"])
+
+        with np.load(str(XAI_NPZ_PATH), allow_pickle=False) as data:
+            train_idx = data["X_train_index"].tolist()
+            test_idx = data["X_test_index"].tolist()
+
+            X_train = pd.DataFrame(data["X_train"], index=train_idx, columns=feature_cols)
+            X_test = pd.DataFrame(data["X_test"], index=test_idx, columns=feature_cols)
+            y_train = pd.Series(data["y_train"], index=train_idx, name=target_col)
+            y_test = pd.Series(data["y_test"], index=test_idx, name=target_col)
+
+            preds_train = {
+                name: np.asarray(data[f"preds_train_{_safe_key(name)}"], dtype=float)
+                for name in model_order
+            }
+            preds_test = {
+                name: np.asarray(data[f"preds_test_{_safe_key(name)}"], dtype=float)
+                for name in model_order
+            }
+
+            pdp_ice: Dict[str, Dict[str, np.ndarray]] = {}
+            for idx, feat in enumerate(feature_cols):
+                pdp_ice[feat] = {
+                    "grid": np.asarray(data[f"pdp_grid_{idx}"], dtype=float),
+                    "average": np.asarray(data[f"pdp_avg_{idx}"], dtype=float),
+                    "individual": np.asarray(data[f"pdp_ind_{idx}"], dtype=float),
+                }
+
+            return {
+                "df_clean": df_clean,
+                "X_train": X_train,
+                "X_test": X_test,
+                "y_train": y_train,
+                "y_test": y_test,
+                "preds_train": preds_train,
+                "preds_test": preds_test,
+                "expected_value": float(data["expected_value"].ravel()[0]),
+                "shap_values_all": np.asarray(data["shap_values_all"], dtype=float),
+                "shap_values_test": np.asarray(data["shap_values_test"], dtype=float),
+                "mean_abs_shap": np.asarray(data["mean_abs_shap"], dtype=float),
+                "top4_idx": [int(i) for i in data["top4_idx"].tolist()],
+                "top4_interactions": meta["top4_interactions"],
+                "pdp_ice": pdp_ice,
+                "feature_cols": feature_cols,
+                "target_col": target_col,
+            }
+    except Exception:
+        return None
+
+
 def train_and_compute_artifacts(
     df: Optional[pd.DataFrame] = None,
     verbose: bool = False,
 ) -> Tuple[Dict[str, Any], Dict[str, Any], Dict[str, Any], pd.DataFrame]:
-    """Train all 6 models and compute metrics_summary + precomputed_xai in memory.
-
-    Returns:
-        (models, metrics_summary, precomputed_xai, df_clean)
-    """
+    """Train all 6 models (n_jobs=1) and compute metrics_summary + precomputed_xai."""
     df_clean = df.copy() if df is not None else load_and_clean_dataset()
 
     X = df_clean[FEATURE_COLS].copy()
@@ -238,7 +442,7 @@ def train_and_compute_artifacts(
     if verbose:
         print(f"Leakage-free split -> Train: {len(X_train)}, Unseen Test: {len(X_test)}")
 
-    # 5-fold CV strictly on training set
+    # 5-fold CV strictly on training set (n_jobs=1 to avoid thread explosion)
     cv = KFold(n_splits=5, shuffle=True, random_state=RANDOM_STATE)
     models = build_models()
 
@@ -247,9 +451,9 @@ def train_and_compute_artifacts(
     preds_test: Dict[str, np.ndarray] = {}
 
     for name, model in models.items():
-        cv_r2_scores = cross_val_score(model, X_train, y_train, cv=cv, scoring="r2")
+        cv_r2_scores = cross_val_score(model, X_train, y_train, cv=cv, scoring="r2", n_jobs=1)
         cv_neg_mse = cross_val_score(
-            model, X_train, y_train, cv=cv, scoring="neg_mean_squared_error"
+            model, X_train, y_train, cv=cv, scoring="neg_mean_squared_error", n_jobs=1
         )
         cv_rmse_scores = np.sqrt(-cv_neg_mse)
 
@@ -297,6 +501,14 @@ def train_and_compute_artifacts(
 
     metrics_list.sort(key=lambda r: r["Test_R2"], reverse=True)
     metrics_by_model = {row["Model"]: row for row in metrics_list}
+
+    # Precompute median mix predictions for zero-ML-load Launch / Tutorial screen
+    median_df = pd.DataFrame(
+        [[float(FEATURE_META[f]["default"]) for f in FEATURE_COLS]], columns=FEATURE_COLS
+    )
+    default_median_preds = {
+        name: round(float(models[name].predict(median_df)[0]), 4) for name in MODEL_ORDER
+    }
 
     # Global TreeSHAP + Top-4 interactions + 1D-PDP/ICE grids on PSO-XGBoost
     if verbose:
@@ -382,6 +594,7 @@ def train_and_compute_artifacts(
         "best_model": metrics_list[0]["Model"],
         "models_ranked": metrics_list,
         "models_by_name": metrics_by_model,
+        "default_median_preds": default_median_preds,
         "descriptive_stats": descriptive_stats,
         "pso_hyperparameters": dict(PSO_XGB_PARAMS),
         "shap_expected_value": round(float(expected_value), 4),

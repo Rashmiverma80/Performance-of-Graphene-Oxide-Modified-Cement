@@ -1,27 +1,30 @@
-"""Leakage-free ML training & XAI precomputation CLI for GO-Concrete CS Predictor.
+"""Leakage-free ML training & portable zero-pickle artifact exporter.
 
-Delegates all training, cross-validation, metrics, and XAI computation to the shared
-`src.pipeline` module so offline artifacts and Streamlit Cloud in-memory fallbacks
-remain 100% identical with zero duplicated logic.
+Trains all 6 models with locked hyperparameters (`n_jobs=1`) and writes:
+- `models/pso_xgboost.json` & `models/xgboost.json` (native XGBoost JSON)
+- `models/precomputed_xai.npz` (compressed NumPy arrays, `allow_pickle=False`)
+- `models/xai_meta.json` (feature names, Top-4 interaction partners, expected value)
+- `models/metrics_summary.json` (precomputed Train/CV/Test metrics & Table 1 stats)
 """
 
 from __future__ import annotations
 
-import json
-
-import joblib
-
-from src.config import METRICS_PATH, MODEL_FILES, MODELS_DIR, XAI_CACHE_PATH
+from src.config import (
+    METRICS_PATH,
+    PSO_XGB_JSON_PATH,
+    XAI_META_PATH,
+    XAI_NPZ_PATH,
+    XGB_JSON_PATH,
+)
 from src.pipeline import (
     load_and_clean_dataset,
     locate_and_prepare_dataset,
+    save_portable_artifacts,
     train_and_compute_artifacts,
 )
 
 
 def main() -> None:
-    MODELS_DIR.mkdir(parents=True, exist_ok=True)
-
     csv_path = locate_and_prepare_dataset(copy_if_fallback=True)
     df = load_and_clean_dataset(csv_path)
     print(f"Loaded & cleaned dataset from: {csv_path}")
@@ -31,25 +34,18 @@ def main() -> None:
         df=df, verbose=True
     )
 
-    for name, model in models.items():
-        out_file = MODELS_DIR / MODEL_FILES[name]
-        joblib.dump(model, out_file, compress=3)
+    save_portable_artifacts(models, summary_payload, precomputed_xai)
 
-    joblib.dump(precomputed_xai, XAI_CACHE_PATH, compress=3)
-
-    with open(METRICS_PATH, "w", encoding="utf-8") as fh:
-        json.dump(summary_payload, fh, indent=2)
-
-    print(f"\nSaved 6 serialized models -> {MODELS_DIR}")
-    print(f"Saved metrics summary     -> {METRICS_PATH}")
-    print(f"Saved precomputed XAI     -> {XAI_CACHE_PATH}")
+    print(f"\nSaved native XGBoost JSON -> {PSO_XGB_JSON_PATH.name}, {XGB_JSON_PATH.name}")
+    print(f"Saved portable XAI NPZ    -> {XAI_NPZ_PATH.name} + {XAI_META_PATH.name}")
+    print(f"Saved metrics summary     -> {METRICS_PATH.name}")
     print("Top-4 SHAP features & interactions:")
     for item in precomputed_xai["top4_interactions"]:
         print(
             f"  {item['feature_name']} (colored by {item['partner_name']}, "
             f"|r|={item['interaction_corr']:.3f})"
         )
-    print("\nTraining & precomputation pipeline completed successfully!")
+    print("\nPortable training & precomputation pipeline completed successfully!")
 
 
 if __name__ == "__main__":

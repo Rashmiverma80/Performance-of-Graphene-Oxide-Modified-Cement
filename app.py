@@ -9,27 +9,20 @@ from __future__ import annotations
 import json
 from typing import Any, Dict, List, Tuple
 
-import joblib
 import numpy as np
 import pandas as pd
 import streamlit as st
-from lime.lime_tabular import LimeTabularExplainer
 
 from src.config import (
-    ALL_COLS,
     DATA_PATH,
     FEATURE_COLS,
     FEATURE_META,
     METRICS_PATH,
     MODEL_DESCRIPTIONS,
-    MODEL_FILES,
     MODEL_ORDER,
-    MODELS_DIR,
     RANDOM_STATE,
     TABS,
-    TARGET_COL,
     TARGET_META,
-    XAI_CACHE_PATH,
     classify_strength,
 )
 from src.interactions import fx_marker, inject_interaction_engine, render_tilt_card_html
@@ -37,6 +30,8 @@ from src.pipeline import (
     build_shap_explainer,
     compute_shap_values_matrix,
     load_and_clean_dataset,
+    load_or_fit_models_fast,
+    load_portable_xai,
     train_and_compute_artifacts,
 )
 from src.plots import (
@@ -75,121 +70,65 @@ st.set_page_config(
 
 
 # ------------------------------------------------------------------------------
-# VERSION-PROOF CACHED LOADERS & EXPLAINERS (LOW-RAM & PYTHON 3.14 SAFE)
+# ZERO-PICKLE, LOW-CPU CACHED LOADERS & LAZY EXPLAINERS
 # ------------------------------------------------------------------------------
-def _try_load_bundle_from_disk(df: pd.DataFrame) -> Dict[str, Any] | None:
-    """Attempt to load pre-trained .joblib models, metrics JSON, and XAI cache.
-
-    Returns None on ANY missing file or cross-version pickle/joblib error
-    (TypeError, ValueError, ModuleNotFoundError, AttributeError, EOFError, etc.),
-    including post-unpickle ABI smoke-test failures.
-    """
-    try:
-        if not (METRICS_PATH.exists() and XAI_CACHE_PATH.exists()):
-            return None
-
-        loaded_models: Dict[str, Any] = {}
-        smoke_row = df[FEATURE_COLS].iloc[[0]]
-        for name in MODEL_ORDER:
-            path = MODELS_DIR / MODEL_FILES[name]
-            if not path.exists():
-                return None
-            model = joblib.load(path)
-            # Smoke-test inference to catch silent cross-version sklearn/xgboost ABI mismatches
-            pred = np.asarray(model.predict(smoke_row), dtype=float).ravel()
-            if pred.size != 1 or not np.isfinite(pred[0]):
-                return None
-            loaded_models[name] = model
-
-        with open(METRICS_PATH, "r", encoding="utf-8") as fh:
-            loaded_metrics = json.load(fh)
-
-        loaded_xai = joblib.load(XAI_CACHE_PATH)
-        required_xai_keys = {
-            "df_clean",
-            "X_train",
-            "X_test",
-            "y_train",
-            "y_test",
-            "preds_train",
-            "preds_test",
-            "expected_value",
-            "shap_values_all",
-            "shap_values_test",
-            "mean_abs_shap",
-            "top4_interactions",
-            "pdp_ice",
-        }
-        if not isinstance(loaded_xai, dict) or not required_xai_keys.issubset(loaded_xai.keys()):
-            return None
-
-        # Verify expected_value & matrices coerce cleanly under current NumPy/Pandas
-        _ = float(np.asarray(loaded_xai["expected_value"], dtype=float).ravel()[0])
-        _ = np.asarray(loaded_xai["shap_values_all"], dtype=float)
-        _ = np.asarray(loaded_xai["shap_values_test"], dtype=float)
-
-        return {
-            "models": loaded_models,
-            "metrics": loaded_metrics,
-            "xai": loaded_xai,
-            "df": df,
-            "source": "disk",
-        }
-    except Exception:
-        return None
-
-
 @st.cache_data(show_spinner=False)
 def load_dataset() -> pd.DataFrame:
     """Load and clean the 200-sample experimental & literature dataset."""
     return load_and_clean_dataset(DATA_PATH if DATA_PATH.exists() else None)
 
 
-@st.cache_resource(show_spinner="Initializing GO-Concrete ML models & XAI engine...")
-def load_runtime_bundle() -> Dict[str, Any]:
-    """Load models/metrics/XAI from disk, or transparently train once in memory on fallback."""
-    df = load_dataset()
-    disk_bundle = _try_load_bundle_from_disk(df)
-    if disk_bundle is not None:
-        return disk_bundle
-
-    # Cross-version joblib incompatibility (e.g., Python 3.14) or missing artifact:
-    # Train all 6 models + metrics + TreeSHAP + 1D-PDP/ICE once in memory.
-    models, metrics, xai, df_clean = train_and_compute_artifacts(df=df, verbose=False)
-    return {
-        "models": models,
-        "metrics": metrics,
-        "xai": xai,
-        "df": df_clean,
-        "source": "in_memory_fallback",
-    }
-
-
-def load_all_models() -> Dict[str, Any]:
-    """Return all 6 trained regression models (disk-cached or in-memory fallback)."""
-    return load_runtime_bundle()["models"]
-
-
+@st.cache_data(show_spinner=False)
 def load_metrics_summary() -> Dict[str, Any]:
-    """Return Train/CV/Test metrics and Table 1 descriptive statistics."""
-    return load_runtime_bundle()["metrics"]
+    """Load precomputed Train/CV/Test metrics from JSON (never runs CV on boot)."""
+    if METRICS_PATH.exists():
+        with open(METRICS_PATH, "r", encoding="utf-8") as fh:
+            return json.load(fh)
+    # Self-healing fallback only if metrics_summary.json was deleted
+    return _fallback_full_bundle()["metrics"]
 
 
+@st.cache_resource(show_spinner=False)
+def _fallback_full_bundle() -> Dict[str, Any]:
+    """Ultimate single-threaded fallback only if portable JSON/NPZ artifacts are missing."""
+    df = load_dataset()
+    models, metrics, xai, df_clean = train_and_compute_artifacts(df=df, verbose=False)
+    return {"models": models, "metrics": metrics, "xai": xai, "df": df_clean}
+
+
+@st.cache_resource(show_spinner=False)
 def load_precomputed_xai() -> Dict[str, Any]:
-    """Return global TreeSHAP, 1D-PDP/ICE grids, splits, and predictions."""
-    return load_runtime_bundle()["xai"]
+    """Load global SHAP, 1D-PDP/ICE grids, splits & predictions from portable NPZ/JSON."""
+    df = load_dataset()
+    xai = load_portable_xai(df)
+    if xai is not None:
+        return xai
+    return _fallback_full_bundle()["xai"]
+
+
+@st.cache_resource(show_spinner=False)
+def load_all_models() -> Dict[str, Any]:
+    """Load XGBoost models from native JSON and fit 4 tiny sklearn models (n_jobs=1).
+
+    Zero joblib.load() / pickle calls. Runs once per server cold start (~120 ms).
+    """
+    xai = load_precomputed_xai()
+    return load_or_fit_models_fast(xai["X_train"], xai["y_train"])
 
 
 @st.cache_resource(show_spinner=False)
 def get_tree_explainer() -> Any:
-    """Cache version-safe TreeSHAP explainer for live PSO-XGBoost local explanations."""
-    bundle = load_runtime_bundle()
-    return build_shap_explainer(bundle["models"]["PSO-XGBoost"], bundle["xai"]["X_train"])
+    """Lazily initialize & cache TreeSHAP explainer on demand (never during boot)."""
+    models = load_all_models()
+    xai = load_precomputed_xai()
+    return build_shap_explainer(models["PSO-XGBoost"], xai["X_train"])
 
 
 @st.cache_resource(show_spinner=False)
-def get_lime_explainer() -> LimeTabularExplainer:
-    """Cache LIME tabular explainer fitted strictly on X_train."""
+def get_lime_explainer() -> Any:
+    """Lazily import and initialize LIME tabular explainer ONLY when Tab 3 opens."""
+    from lime.lime_tabular import LimeTabularExplainer
+
     xai = load_precomputed_xai()
     return LimeTabularExplainer(
         training_data=xai["X_train"].to_numpy(dtype=float),
@@ -1212,31 +1151,36 @@ def render_tab_dataset_explorer(
 def main() -> None:
     init_session_state()
 
-    # Load cached assets
-    models = load_all_models()
-    metrics = load_metrics_summary()
-    xai = load_precomputed_xai()
-    df = load_dataset()
-
     dark = bool(st.session_state["dark_mode"])
 
     # Inject synchronized Dark/Light CSS & single idempotent parent-DOM interaction engine
     st.markdown(get_theme_css(dark), unsafe_allow_html=True)
     inject_interaction_engine()
 
+    # Load lightweight precomputed metrics JSON (<1 ms, zero ML / zero CV / zero pickle)
+    metrics = load_metrics_summary()
+
     # FIRST-LOAD INTERACTIVE START MORPH & 6-STEP GUIDED BUILD OVERLAY
+    # Renders immediately without blocking on model loading, sklearn fitting, or SHAP/LIME!
     if not st.session_state["tutorial_done"]:
-        default_mix = {f: float(FEATURE_META[f]["default"]) for f in FEATURE_COLS}
-        default_preds = predict_all_models(models, default_mix)
         pso_stats = metrics["models_by_name"]["PSO-XGBoost"]
+        default_preds = metrics.get("default_median_preds") or {
+            name: float(TARGET_META["median"]) for name in MODEL_ORDER
+        }
         render_interactive_tutorial(
             dark=dark,
-            live_default_cs=default_preds["PSO-XGBoost"],
+            live_default_cs=float(default_preds.get("PSO-XGBoost", TARGET_META["median"])),
             best_test_r2=float(pso_stats["Test_R2"]),
             best_test_rmse=float(pso_stats["Test_RMSE"]),
             model_preds_default=default_preds,
         )
         return
+
+    # Load dataset, portable NPZ XAI arrays, and native JSON + lightweight sklearn models
+    # ONLY after entering the live dashboard (all single-threaded, cached, ~130 ms total).
+    df = load_dataset()
+    xai = load_precomputed_xai()
+    models = load_all_models()
 
     # --------------------------------------------------------------------------
     # SIDEBAR: BRANDING, THEME TOGGLE SQUASH, TAB NAV, MODEL & 7 MIX SLIDERS
