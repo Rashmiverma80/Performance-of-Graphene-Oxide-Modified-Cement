@@ -13,6 +13,8 @@ from typing import Optional
 import streamlit as st
 import streamlit.components.v1 as components
 
+from src.theme import render_html
+
 
 def inject_interaction_engine() -> None:
     """Inject the single idempotent parent-DOM micro-interaction controller."""
@@ -489,9 +491,8 @@ def inject_interaction_engine() -> None:
 def fx_marker(fx: str, **attrs: str) -> None:
     """Emit an invisible DOM marker directly preceding a Streamlit widget."""
     extra = " ".join(f'data-go-{k.replace("_", "-")}="{v}"' for k, v in attrs.items())
-    st.markdown(
-        f'<span class="go-fx-marker" data-go-fx="{fx}" {extra} style="display:none;"></span>',
-        unsafe_allow_html=True,
+    render_html(
+        f'<span class="go-fx-marker" data-go-fx="{fx}" {extra} style="display:none;"></span>'
     )
 
 
@@ -500,9 +501,9 @@ def render_tilt_card_html(
     body_html: str,
     badge_text: Optional[str] = None,
 ) -> None:
-    """Render a glassmorphic Velocity-Tilt KPI card."""
+    """Render a glassmorphic Velocity-Tilt KPI card using indentation-safe render_html."""
     badge = f'<span class="go-pill-badge">{badge_text}</span>' if badge_text else ""
-    st.markdown(
+    render_html(
         f"""
         <div class="go-tilt-card">
             <div class="go-kpi-eyebrow">
@@ -511,6 +512,5 @@ def render_tilt_card_html(
             </div>
             {body_html}
         </div>
-        """,
-        unsafe_allow_html=True,
+        """
     )

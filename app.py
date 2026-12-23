@@ -67,7 +67,7 @@ from src.plots import (
     make_whatif_sensitivity_plotly,
     make_whatif_sensitivity_png,
 )
-from src.theme import get_theme_css, get_theme_tokens
+from src.theme import get_theme_css, render_html
 from src.tutorial import render_interactive_tutorial
 
 # ------------------------------------------------------------------------------
@@ -282,31 +282,18 @@ def _clear_batch_csv() -> None:
     st.session_state["batch_uploader_key"] += 1
 
 
-def _sync_tab_from_sidebar() -> None:
-    st.session_state["active_tab"] = st.session_state["sidebar_tab_radio"]
-    st.session_state["top_tab_radio"] = st.session_state["active_tab"]
-
-
 def _sync_tab_from_top() -> None:
     st.session_state["active_tab"] = st.session_state["top_tab_radio"]
-    st.session_state["sidebar_tab_radio"] = st.session_state["active_tab"]
-
-
-def _sync_model_from_sidebar() -> None:
-    st.session_state["active_model"] = st.session_state["sidebar_model_select"]
-    st.session_state["top_model_radio"] = st.session_state["active_model"]
 
 
 def _sync_model_from_top() -> None:
     st.session_state["active_model"] = st.session_state["top_model_radio"]
-    st.session_state["sidebar_model_select"] = st.session_state["active_model"]
 
 
 def _on_predict_analyze_click() -> None:
     st.session_state["predict_pulse_count"] += 1
     st.session_state["active_tab"] = "Live Predictor"
     st.session_state["top_tab_radio"] = "Live Predictor"
-    st.session_state["sidebar_tab_radio"] = "Live Predictor"
     st.session_state["show_predict_toast"] = True
 
 
@@ -325,10 +312,9 @@ def chart_header_with_menu(
     """Render a crisp chart title paired with an Origin-Aware top-right action popover."""
     c_title, c_menu = st.columns([8.5, 1.5], vertical_alignment="center")
     with c_title:
-        st.markdown(
+        render_html(
             f'<div class="go-section-title">{title}</div>'
-            f'<div class="go-section-sub">{subtitle}</div>',
-            unsafe_allow_html=True,
+            f'<div class="go-section-sub">{subtitle}</div>'
         )
     with c_menu:
         fx_marker("origin-menu")
@@ -506,7 +492,7 @@ def render_tab_live_predictor(
             """,
         )
 
-    st.markdown("<div style='height:14px;'></div>", unsafe_allow_html=True)
+    render_html("<div style='height:14px;'></div>")
 
     # MIDDLE ROW: 6-MODEL COMPARISON + LIVE TREESHAP WATERFALL
     col_m1, col_m2 = st.columns(2, gap="medium")
@@ -572,10 +558,9 @@ def render_tab_live_predictor(
         with st.container(border=True):
             c_hdr, c_sel = st.columns([5.5, 4.5], vertical_alignment="center")
             with c_hdr:
-                st.markdown(
+                render_html(
                     '<div class="go-section-title">1D What-If Sensitivity Curve</div>'
-                    '<div class="go-section-sub">Sweep one parameter Min→Max while holding the other 6 fixed</div>',
-                    unsafe_allow_html=True,
+                    '<div class="go-section-sub">Sweep one parameter Min→Max while holding the other 6 fixed</div>'
                 )
             with c_sel:
                 feat_choice = st.selectbox(
@@ -641,10 +626,9 @@ def render_tab_live_predictor(
 
     with col_b2:
         with st.container(border=True):
-            st.markdown(
+            render_html(
                 '<div class="go-section-title">Batch CSV Prediction Engine</div>'
-                '<div class="go-section-sub">Upload multiple concrete mixes (SC, GD, GT, GC, w/b, US, CA) for instant 6-model scoring</div>',
-                unsafe_allow_html=True,
+                '<div class="go-section-sub">Upload multiple concrete mixes (SC, GD, GT, GC, w/b, US, CA) for instant 6-model scoring</div>'
             )
             sample_template = df[FEATURE_COLS].head(5).to_csv(index=False).encode("utf-8")
             t_col1, t_col2 = st.columns([5, 5])
@@ -781,16 +765,15 @@ def render_tab_benchmarking(
             """,
         )
 
-    st.markdown("<div style='height:14px;'></div>", unsafe_allow_html=True)
+    render_html("<div style='height:14px;'></div>")
 
     # Full Generalization & Overfitting Diagnostics Table
     with st.container(border=True):
         c_t1, c_t2 = st.columns([7.5, 2.5], vertical_alignment="center")
         with c_t1:
-            st.markdown(
+            render_html(
                 '<div class="go-section-title">Generalization & Overfitting Diagnostics Table (Sorted by Unseen Test R²)</div>'
-                '<div class="go-section-sub">Strict 80/20 leakage-free split (160 train / 40 unseen test); 5-fold CV evaluated on training data only</div>',
-                unsafe_allow_html=True,
+                '<div class="go-section-sub">Strict 80/20 leakage-free split (160 train / 40 unseen test); 5-fold CV evaluated on training data only</div>'
             )
         diag_df = pd.DataFrame(metrics["models_ranked"])
         diag_display = pd.DataFrame(
@@ -824,10 +807,9 @@ def render_tab_benchmarking(
     with st.container(border=True):
         c_p1, c_p2 = st.columns([6.5, 3.5], vertical_alignment="center")
         with c_p1:
-            st.markdown(
+            render_html(
                 '<div class="go-section-title">Actual vs. Predicted Parity Scatter Grid (All 6 Models)</div>'
-                '<div class="go-section-sub">1:1 ideal fit line, toggleable ±20% error envelope, and per-model R² / RMSE / MAE annotations</div>',
-                unsafe_allow_html=True,
+                '<div class="go-section-sub">1:1 ideal fit line, toggleable ±20% error envelope, and per-model R² / RMSE / MAE annotations</div>'
             )
         with c_p2:
             fx_marker("pill-glide", group="parity_split_toggle")
@@ -940,10 +922,9 @@ def render_tab_xai_lab(
 
     # ROW 3: Interactive Local Explanations (SHAP + LIME) for Held-Out Test Specimens (n=40)
     with st.container(border=True):
-        st.markdown(
+        render_html(
             '<div class="go-section-title">Interactive Local Explanations (TreeSHAP + LIME) — Held-Out Test Specimens (n = 40)</div>'
-            '<div class="go-section-sub">Click the magnifying-glass pill to filter test specimens by ID (#1–#40) or observed CS (MPa)</div>',
-            unsafe_allow_html=True,
+            '<div class="go-section-sub">Click the magnifying-glass pill to filter test specimens by ID (#1–#40) or observed CS (MPa)</div>'
         )
 
         y_test_vals = np.asarray(xai["y_test"], dtype=float)
@@ -1068,10 +1049,9 @@ def render_tab_dataset_explorer(
 ) -> None:
     # ROW 1: Search Expand Filterable Dataset Table
     with st.container(border=True):
-        st.markdown(
+        render_html(
             '<div class="go-section-title">Interactive GO-Modified Concrete Dataset (n = 200)</div>'
-            '<div class="go-section-sub">Click the magnifying-glass pill to filter by numeric expressions (e.g., CS>70, CA=28, w/b<=0.35) or values</div>',
-            unsafe_allow_html=True,
+            '<div class="go-section-sub">Click the magnifying-glass pill to filter by numeric expressions (e.g., CS>70, CA=28, w/b<=0.35) or values</div>'
         )
         f1, f2, f3 = st.columns([5.0, 2.5, 2.5], vertical_alignment="center")
         with f1:
@@ -1102,10 +1082,9 @@ def render_tab_dataset_explorer(
     d_col1, d_col2 = st.columns([1.05, 1.0], gap="medium")
     with d_col1:
         with st.container(border=True):
-            st.markdown(
+            render_html(
                 '<div class="go-section-title">Table 1 — Descriptive Statistics</div>'
-                '<div class="go-section-sub">Manuscript summary across all 7 input features and CS target (n = 200)</div>',
-                unsafe_allow_html=True,
+                '<div class="go-section-sub">Manuscript summary across all 7 input features and CS target (n = 200)</div>'
             )
             stats_df = pd.DataFrame(metrics["descriptive_stats"])
             st.dataframe(stats_df, width="stretch", hide_index=True, height=330)
@@ -1134,10 +1113,9 @@ def render_tab_dataset_explorer(
 
     # ROW 3: Interactive Parallel Coordinates (Brushable High-Strength Mix Windows)
     with st.container(border=True):
-        st.markdown(
+        render_html(
             '<div class="go-section-title">Interactive Parallel Coordinate Plot (Brushable Mix Design Windows)</div>'
-            '<div class="go-section-sub">Drag directly along any vertical axis (e.g., CS ≥ 70 MPa) to isolate high-performance graphene oxide mix windows</div>',
-            unsafe_allow_html=True,
+            '<div class="go-section-sub">Drag directly along any vertical axis (e.g., CS ≥ 70 MPa) to isolate high-performance graphene oxide mix windows</div>'
         )
         fig_pc = make_parallel_coordinates_plotly(df, dark)
         fx_marker("skeleton-handoff")
@@ -1195,17 +1173,17 @@ def main() -> None:
     models = load_all_models()
 
     # --------------------------------------------------------------------------
-    # SIDEBAR: BRANDING, THEME TOGGLE SQUASH, TAB NAV, MODEL & 7 MIX SLIDERS
+    # SIDEBAR: BRANDING, THEME TOGGLE SQUASH, ACTIVE BADGE & 7 MIX SLIDERS
+    # (Duplicate navigation & model selectors removed — pill bars live in main)
     # --------------------------------------------------------------------------
     with st.sidebar:
-        st.markdown(
+        render_html(
             """
             <div class="go-sidebar-brand">
                 <div class="go-sidebar-logo">🧪 GO-Concrete CS &amp; XAI Lab</div>
                 <div class="go-sidebar-meta">Graphene Oxide-Modified Cementitious Composites · n = 200</div>
             </div>
-            """,
-            unsafe_allow_html=True,
+            """
         )
 
         # 1. TOGGLE SQUASH — Dark / Light Mode Switch
@@ -1216,56 +1194,28 @@ def main() -> None:
             help="Dynamically switches both the Streamlit UI and every Plotly/Matplotlib figure.",
         )
 
-        # 2. TAP PILL GLIDE — Sidebar Tab Navigation
-        st.caption("NAVIGATION")
-        tab_ids = [tab["id"] for tab in TABS]
-        if "sidebar_tab_radio" not in st.session_state:
-            st.session_state["sidebar_tab_radio"] = st.session_state["active_tab"]
-        fx_marker("pill-glide", group="sidebar_tabs", variant="sidebar")
-        st.radio(
-            "Sidebar Navigation",
-            options=tab_ids,
-            key="sidebar_tab_radio",
-            on_change=_sync_tab_from_sidebar,
-            horizontal=True,
-            label_visibility="collapsed",
-        )
-
-        # Active Model Selector + Quick Badge
-        st.caption("ACTIVE PREDICTION MODEL")
-        if "sidebar_model_select" not in st.session_state:
-            st.session_state["sidebar_model_select"] = st.session_state["active_model"]
-        st.selectbox(
-            "Model",
-            options=MODEL_ORDER,
-            key="sidebar_model_select",
-            on_change=_sync_model_from_sidebar,
-            label_visibility="collapsed",
-        )
         cur_m = st.session_state["active_model"]
         cur_m_stats = metrics["models_by_name"][cur_m]
-        st.markdown(
+        render_html(
             f"""
             <div class="go-model-badge">
-                <span>{cur_m}</span>
+                <span>Active: {cur_m}</span>
                 <strong>Test R²: {cur_m_stats['Test_R2']:.4f}</strong>
             </div>
-            """,
-            unsafe_allow_html=True,
+            """
         )
 
         # 7 Mix Design Inputs (Synced Slider + Precise Numeric Input)
         st.caption("MIX DESIGN PARAMETERS (EXACT BOUNDS)")
         for feat in FEATURE_COLS:
             meta = FEATURE_META[feat]
-            st.markdown(
+            render_html(
                 f"""
                 <div class="go-feat-label">
                     <span class="go-feat-name">{meta['short']} · {meta['name']}</span>
                     <span class="go-feat-range">{meta['min']:g}–{meta['max']:g} {meta['unit']}</span>
                 </div>
-                """,
-                unsafe_allow_html=True,
+                """
             )
             sc1, sc2 = st.columns([6.2, 3.8], vertical_alignment="center")
             with sc1:
@@ -1318,7 +1268,7 @@ def main() -> None:
     # MAIN WORKSPACE TOP BAR, GLIDE NAVIGATION & MAGNETIC CTA
     # --------------------------------------------------------------------------
     pso_r2 = metrics["models_by_name"]["PSO-XGBoost"]["Test_R2"]
-    st.markdown(
+    render_html(
         f"""
         <div class="go-topbar">
             <div>
@@ -1333,8 +1283,7 @@ def main() -> None:
                 <span class="go-chip">{'Obsidian Dark' if dark else 'Academic Light'}</span>
             </div>
         </div>
-        """,
-        unsafe_allow_html=True,
+        """
     )
 
     # Top Tap Pill Glide Nav + Magnetic Primary CTA

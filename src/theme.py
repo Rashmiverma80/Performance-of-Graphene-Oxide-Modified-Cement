@@ -4,6 +4,14 @@ from __future__ import annotations
 
 from typing import Dict
 
+import streamlit as st
+
+
+def render_html(markup: str) -> None:
+    """Render HTML cleanly without CommonMark treating indented lines as <pre><code> blocks."""
+    collapsed = "".join(line.strip() for line in markup.splitlines() if line.strip())
+    st.markdown(collapsed, unsafe_allow_html=True)
+
 
 def get_theme_tokens(dark: bool = True) -> Dict[str, str]:
     """Return synchronized color tokens for Streamlit CSS, Plotly, and Matplotlib."""
@@ -107,6 +115,21 @@ def get_theme_css(dark: bool = True) -> str:
         "radial-gradient(circle at 88% 12%, rgba(15, 118, 110, 0.05), transparent 40%), "
         f"{t['bg']}"
     )
+
+    primary_btn_bg = (
+        "linear-gradient(135deg, #2DD4BF 0%, #14B8A6 100%)"
+        if dark
+        else "linear-gradient(135deg, #0072B2 0%, #0F766E 100%)"
+    )
+    primary_btn_bg_hover = (
+        "linear-gradient(135deg, #5EEAD4 0%, #2DD4BF 100%)"
+        if dark
+        else "linear-gradient(135deg, #0369A1 0%, #115E59 100%)"
+    )
+    primary_btn_fg = "#05070A" if dark else "#FFFFFF"
+    pill_active_bg = "#2DD4BF" if dark else "#0072B2"
+    pill_active_fg = "#05070A" if dark else "#FFFFFF"
+    pill_active_border = "#5EEAD4" if dark else "#005A8D"
 
     return f"""
 <style>
@@ -247,6 +270,21 @@ ul[role="listbox"] li:hover {{
     border: 2px solid var(--go-card-solid) !important;
     box-shadow: 0 0 10px var(--go-accent-glow) !important;
 }}
+/* Hide redundant floating slider thumb value so it never overlaps sidebar labels */
+div[data-testid="stSliderThumbValue"],
+div[data-testid="stThumbValue"] {{
+    display: none !important;
+}}
+[data-testid="stSlider"] {{
+    padding-top: 0.25rem !important;
+    padding-bottom: 0.1rem !important;
+}}
+[data-testid="stSlider"] [data-testid="stTickBarMin"],
+[data-testid="stSlider"] [data-testid="stTickBarMax"] {{
+    font-size: 0.68rem !important;
+    color: var(--go-muted) !important;
+    padding-top: 0.2rem !important;
+}}
 [data-testid="stFileUploaderDropzone"] {{
     background: var(--go-card-solid) !important;
     border: 1.5px dashed var(--go-border-strong) !important;
@@ -279,14 +317,24 @@ ul[role="listbox"] li:hover {{
     color: var(--go-text-strong) !important;
 }}
 .stButton > button[kind="primary"] {{
-    background: {hero_grad} !important;
-    color: #FFFFFF !important;
-    border: none !important;
+    background: {primary_btn_bg} !important;
+    color: {primary_btn_fg} !important;
+    border: 1px solid {pill_active_border} !important;
+    font-weight: 700 !important;
     box-shadow: 0 8px 24px var(--go-accent-glow) !important;
 }}
+.stButton > button[kind="primary"]:hover,
+.stButton > button[kind="primary"]:focus-visible {{
+    background: {primary_btn_bg_hover} !important;
+    color: {primary_btn_fg} !important;
+    border-color: {pill_active_border} !important;
+    box-shadow: 0 0 22px var(--go-accent-glow) !important;
+}}
 .stButton > button[kind="primary"] p,
-.stButton > button[kind="primary"] span {{
-    color: #FFFFFF !important;
+.stButton > button[kind="primary"] span,
+.stButton > button[kind="primary"] div {{
+    color: {primary_btn_fg} !important;
+    font-weight: 700 !important;
 }}
 
 /* Top Banner */
@@ -412,17 +460,21 @@ ul[role="listbox"] li:hover {{
     display: flex;
     justify-content: space-between;
     align-items: baseline;
-    margin-top: 6px;
-    margin-bottom: -6px;
+    gap: 8px;
+    margin-top: 10px;
+    margin-bottom: 2px;
+    min-width: 0;
 }}
 .go-feat-name {{
-    font-size: 0.80rem;
+    font-size: 0.79rem;
     font-weight: 700;
     color: var(--go-text);
+    overflow-wrap: break-word;
 }}
 .go-feat-range {{
-    font-size: 0.70rem;
+    font-size: 0.69rem;
     color: var(--go-muted);
+    white-space: nowrap;
 }}
 
 /* ============================================================================
@@ -447,49 +499,81 @@ ul[role="listbox"] li:hover {{
 }}
 
 /* ============================================================================
-   MICRO-INTERACTION 2: TAP PILL GLIDE (Tab Bar & 6-Model Selector)
+   MICRO-INTERACTION 2: TAP PILL GLIDE (CSS-Only Polished Pills + JS Glide)
    ============================================================================ */
+div[data-testid="stRadio"] > div[role="radiogroup"],
 .go-pill-container [role="radiogroup"] {{
     position: relative !important;
-    display: inline-flex !important;
+    display: flex !important;
+    flex-direction: row !important;
     flex-wrap: wrap !important;
-    gap: 4px !important;
+    gap: 6px !important;
     padding: 5px !important;
     background: var(--go-card) !important;
     backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
     border: 1px solid var(--go-border) !important;
     border-radius: 14px !important;
-    width: 100%;
-    box-sizing: border-box;
+    width: 100% !important;
+    box-sizing: border-box !important;
 }}
+div[data-testid="stRadio"] > div[role="radiogroup"] > label,
 .go-pill-container [role="radiogroup"] > label {{
     position: relative !important;
     z-index: 2 !important;
     margin: 0 !important;
     padding: 7px 14px !important;
     border-radius: 10px !important;
-    cursor: pointer !important;
-    transition: color 0.22s ease !important;
-    flex: 1 1 auto;
-    justify-content: center;
+    border: 1px solid var(--go-border) !important;
     background: transparent !important;
+    cursor: pointer !important;
+    flex: 1 1 auto !important;
+    display: inline-flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease, box-shadow 0.2s ease !important;
 }}
+/* Completely hide circular radio button dot/input/SVG while preserving accessibility */
+div[data-testid="stRadio"] > div[role="radiogroup"] > label > div:first-child,
+div[data-testid="stRadio"] > div[role="radiogroup"] > label input[type="radio"],
+div[data-testid="stRadio"] > div[role="radiogroup"] > label svg,
 .go-pill-container [role="radiogroup"] > label > div:first-child {{
     display: none !important;
 }}
+div[data-testid="stRadio"] > div[role="radiogroup"] > label p,
+div[data-testid="stRadio"] > div[role="radiogroup"] > label span,
 .go-pill-container [role="radiogroup"] > label p {{
     font-size: 0.84rem !important;
     font-weight: 600 !important;
     color: var(--go-muted) !important;
     margin: 0 !important;
-    white-space: nowrap;
-    transition: color 0.22s ease !important;
+    white-space: nowrap !important;
+    transition: color 0.2s ease !important;
 }}
+div[data-testid="stRadio"] > div[role="radiogroup"] > label:hover,
+.go-pill-container [role="radiogroup"] > label:hover {{
+    border-color: var(--go-accent) !important;
+    background: var(--go-accent-soft) !important;
+}}
+div[data-testid="stRadio"] > div[role="radiogroup"] > label:hover p,
+div[data-testid="stRadio"] > div[role="radiogroup"] > label:hover span,
 .go-pill-container [role="radiogroup"] > label:hover p {{
-    color: var(--go-text) !important;
-}}
-.go-pill-container [role="radiogroup"] > label[data-go-active="1"] p {{
     color: var(--go-text-strong) !important;
+}}
+/* Pure CSS active pill state (works even if parent-DOM JS is restricted) */
+div[data-testid="stRadio"] > div[role="radiogroup"] > label:has(input:checked),
+div[data-testid="stRadio"] > div[role="radiogroup"] > label[data-go-active="1"],
+.go-pill-container [role="radiogroup"] > label[data-go-active="1"] {{
+    background: {pill_active_bg} !important;
+    border-color: {pill_active_border} !important;
+    box-shadow: 0 0 16px var(--go-accent-glow) !important;
+}}
+div[data-testid="stRadio"] > div[role="radiogroup"] > label:has(input:checked) p,
+div[data-testid="stRadio"] > div[role="radiogroup"] > label:has(input:checked) span,
+div[data-testid="stRadio"] > div[role="radiogroup"] > label[data-go-active="1"] p,
+div[data-testid="stRadio"] > div[role="radiogroup"] > label[data-go-active="1"] span,
+.go-pill-container [role="radiogroup"] > label[data-go-active="1"] p {{
+    color: {pill_active_fg} !important;
     font-weight: 700 !important;
 }}
 .go-glide-indicator {{
@@ -498,25 +582,13 @@ ul[role="listbox"] li:hover {{
     left: 0;
     z-index: 1;
     border-radius: 10px;
-    background: var(--go-accent-soft);
-    border: 1px solid var(--go-accent);
+    background: {pill_active_bg};
+    border: 1px solid {pill_active_border};
     box-shadow: 0 0 18px var(--go-accent-glow);
     pointer-events: none;
+    opacity: 0.28;
     transition: transform 0.36s var(--go-spring), width 0.36s var(--go-spring), height 0.36s var(--go-spring), opacity 0.2s ease;
     will-change: transform, width, height;
-}}
-
-/* Compact sidebar pill nav variant */
-.go-pill-sidebar [role="radiogroup"] {{
-    display: grid !important;
-    grid-template-columns: 1fr 1fr !important;
-    gap: 4px !important;
-}}
-.go-pill-sidebar [role="radiogroup"] > label {{
-    padding: 7px 6px !important;
-}}
-.go-pill-sidebar [role="radiogroup"] > label p {{
-    font-size: 0.75rem !important;
 }}
 
 /* ============================================================================
@@ -629,7 +701,11 @@ ul[role="listbox"] li:hover {{
     transform-style: preserve-3d;
     will-change: transform;
     transition: transform 0.28s var(--go-spring), border-color 0.24s ease, box-shadow 0.24s ease;
-    min-height: 156px;
+    min-height: 158px;
+    min-width: 0;
+    width: 100%;
+    box-sizing: border-box;
+    overflow-wrap: break-word;
     display: flex;
     flex-direction: column;
     justify-content: space-between;
@@ -657,18 +733,22 @@ ul[role="listbox"] li:hover {{
     font-weight: 700;
     color: var(--go-muted);
     display: flex;
+    flex-wrap: wrap;
     justify-content: space-between;
     align-items: center;
+    gap: 6px;
+    min-width: 0;
 }}
 .go-kpi-hero-val {{
-    font-size: 2.55rem;
+    font-size: 2.5rem;
     font-weight: 900;
     letter-spacing: -0.03em;
-    line-height: 1.06;
+    line-height: 1.08;
     background: {hero_grad};
     -webkit-background-clip: text;
     -webkit-text-fill-color: transparent;
     margin: 6px 0 4px 0;
+    overflow-wrap: break-word;
 }}
 .go-kpi-unit {{
     font-size: 1.05rem;
@@ -679,35 +759,45 @@ ul[role="listbox"] li:hover {{
     font-size: 0.80rem;
     color: var(--go-muted);
     line-height: 1.4;
+    overflow-wrap: break-word;
 }}
 .go-kpi-grid {{
     display: grid;
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 8px 12px;
     margin-top: 8px;
+    min-width: 0;
+}}
+.go-kpi-grid > div {{
+    min-width: 0;
+    overflow-wrap: break-word;
 }}
 .go-kpi-mini-label {{
     font-size: 0.69rem;
     color: var(--go-muted);
     text-transform: uppercase;
     letter-spacing: 0.05em;
+    overflow-wrap: break-word;
 }}
 .go-kpi-mini-val {{
-    font-size: 1.05rem;
+    font-size: 1.0rem;
     font-weight: 800;
     color: var(--go-text-strong);
+    overflow-wrap: break-word;
 }}
 .go-pill-badge {{
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    font-size: 0.72rem;
+    font-size: 0.71rem;
     font-weight: 700;
     padding: 3px 9px;
     border-radius: 999px;
     background: var(--go-badge-bg);
     color: var(--go-badge-text);
     border: 1px solid var(--go-border);
+    max-width: 100%;
+    overflow-wrap: break-word;
 }}
 
 /* ============================================================================
